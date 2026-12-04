@@ -77,7 +77,7 @@ function Match-Proc([string]$name) {      # exact, case-insensitive kill-list ma
     return $null
 }
 function Match-FolderName([string]$name) {# exact install-folder sweep (driven by Name)
-    foreach ($p in $Puas) { if ($p.Name -and ($p.Name -ieq $name)) { return $p.Name } }
+    foreach ($p in $Puas) { if (-not $p.SignedPublisher -and ($p.Name -ieq $name)) { return $p.Name } }
     return $null
 }
 function Match-Alias([string]$name) {     # guarded folder alias (requires on-disk evidence)
@@ -96,6 +96,7 @@ function Match-Signer([string]$subject) { return [bool]($subject -match $BadSign
 
 # Legitimate app / folder / file names that must NEVER be flagged or treated as a PUA folder.
 $BENIGN_NAMES = @(
+  'PDFPrime','PDFPrime.exe','ManualzPDF','ManualzPDF.exe','JustAskJackyNotes','C:\Tools\node.exe',
   'Chrome','Google\Chrome','Edge','Microsoft\Edge','Mozilla Firefox','Firefox','Brave',
   'BraveSoftware','Visual Studio Code','Code','Slack','Discord','Zoom','Spotify','Steam',
   'Adobe','Acrobat','Foxit Reader','Foxit PDF Editor','PDF Editor','PDFsam','PDF24','Nitro',
@@ -126,6 +127,7 @@ $BENIGN_PUBLISHERS = @(
 
 # Known cluster artifacts that MUST be detected (regression guard).
 $MAL_RX = @(
+  'JustAskJacky.exe','"C:\Users\x\AppData\Local\Programs\JustAskJacky\node.exe" "worker.js"',
   'EPISoftware','EpiBrowser','epibrowser.exe','EpiStart',
   'C:\Users\x\AppData\Local\EPISoftware\EpiBrowser\Application\130.0.6723.147\epibrowser.exe',
   'OneStart','OneStart.ai','OneStartBar','OneStart Chromium','OneStartUpdate',
@@ -153,6 +155,7 @@ $MAL_FOLDERS = @('EPISoftware','OneStart.ai','OneStart','ProOneStartHub','OneBro
 $MAL_ALIASES = @('OB','Shift','Kingsoft\Kingsoft Antivirus')
 $MAL_PROCS = @('epibrowser','onestart','OneBrowser','OBUpdateService','OneBUpdateService','KitchenCanvas','ManualFinderApp','AllManualsReader','OpenBook','ConvertMate','PDFEditor','PDF Spark','PDFSparkOnSoft','kxetray')
 $MAL_HASHES = @(
+  '8ecd3c8c126be7128bf654456d171284f03e4f212c27e1b33f875b8907a7bc65',
   'fec95ba8075aafc0ce71c25a566a472821edd8b8e7cc32960a881992ce7ae957',
   '51c9dd59e1f32dd8d2e61ee600e08bdb78d1fc0530dbcd0fccea57ba85037fe4',
   '47f65352a88a15fbf35e61ba2d7be374850b345d00c572c2988a2fd366803f71',
@@ -232,6 +235,32 @@ if ($antivirus.Count -eq 1) {
 }
 
 Write-Host "== PARITY: both scripts must define identical rules ==" -ForegroundColor Cyan
+foreach ($file in @($Hosted,$Local)) {
+    & {
+        $ast = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$null)
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-PuaSignedExecutable' }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+        function Test-Path { param($LiteralPath,$PathType,$ErrorAction) return $true }
+        function Get-AuthenticodeSignature { param($LiteralPath,$ErrorAction) return $fixture }
+        $cert = [pscustomobject]@{ Publisher='MARKET FUSION INNOVATIONS LLC' }
+        $cert | Add-Member ScriptMethod GetNameInfo { param($type,$issuer) return $this.Publisher }
+        $fixture = @{ Status='Valid'; SignerCertificate=$cert }
+        $rules = Get-ScriptVar $file 'Puas'
+        foreach ($name in @('PDFPrime','ManualzPDF')) {
+            $rule = $rules | Where-Object { $_.Name -eq $name }
+            $path = "C:\Downloads\$name.exe"
+            $cert.Publisher = 'MARKET FUSION INNOVATIONS LLC'
+            $fixture.Status = 'Valid'
+            Check (Test-PuaSignedExecutable $rule $path) "$name with verified signer must match"
+            Check (-not (Test-PuaSignedExecutable $rule 'C:\Downloads\OtherEditor.exe')) 'publisher alone must not match'
+            $fixture.Status = 'HashMismatch'
+            Check (-not (Test-PuaSignedExecutable $rule $path)) 'invalid signature must not match'
+            $fixture.Status = 'Valid'
+            $cert.Publisher = 'Spireframe Software'
+            Check (-not (Test-PuaSignedExecutable $rule $path)) 'unrelated PDF editor must survive'
+        }
+    }
+}
 $PuasL  = @(Get-ScriptVar -Path $Local -VarName 'Puas')
 $BadL   = @(Get-ScriptVar -Path $Local -VarName 'BadSigners')
 $PulseL = Get-ScriptVar -Path $Local -VarName 'PulseRegex'
