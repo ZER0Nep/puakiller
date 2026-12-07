@@ -3,7 +3,7 @@
 A brainless script for removing PUA, made for the brainless masses who install them.
 
 <!-- stats:start -->
-[![Total fetches](https://img.shields.io/badge/total%20fetches-253-2ea44f)](https://script.nep.red/stat)
+[![Total fetches](https://img.shields.io/badge/total%20fetches-254-2ea44f)](https://script.nep.red/stat)
 <!-- stats:end -->
 
 ## Run in PowerShell
