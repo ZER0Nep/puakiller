@@ -37,7 +37,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     }
 }
 
-$ScriptVersion = '1.9.3'
+$ScriptVersion = '1.9.4'
 $ScriptUrl     = 'https://script.nep.red'
 $StatsUrl      = 'https://script.nep.red/stat'
 $RunId         = if ($StatId) { $StatId } else { [guid]::NewGuid().ToString() }
@@ -210,6 +210,9 @@ $Puas = @(
     # These rules remove only verified executables; folder and process names alone are ambiguous.
     @{ Name='PDFPrime'; Label='PDFPrime'; SignedPublisher='MARKET FUSION INNOVATIONS LLC' },
     @{ Name='ManualzPDF'; Label='ManualzPDF'; SignedPublisher='MARKET FUSION INNOVATIONS LLC' },
+    # User-reported sample: https://www.virustotal.com/gui/file/b15c047d28669d24ce4609db7312b86b1a7a6e5e8e68943ce8305bf3fe0596fc
+    # Several legitimate viewers share this filename. Require an exact SHA-256.
+    @{ Name='PDFView'; Label='PDFView'; ExecutableSha256='b15c047d28669d24ce4609db7312b86b1a7a6e5e8e68943ce8305bf3fe0596fc' },
     @{ Name='OpenBook';    Label='OpenBook';    Rx='(?i)\bOpenBook\b';    Proc=@('OpenBook');    Pub='';                            Nw=$true;  Harden=@('Local\OpenBook','Roaming\OpenBook') },
     @{ Name='ConvertMate'; Label='ConvertMate'; Rx='(?i)\bConvertMate\b'; Proc=@('ConvertMate'); Pub='(?i)Amaryllis';                Nw=$false; Harden=@('Local\ConvertMate') },
     @{ Name='PDFEditor';   Label='PDFEditor';   Rx='(?i)\bPDFEditor\b';   Proc=@('PDFEditor');   Pub='(?i)(AppSuite|Eclipse Media)'; Nw=$false; Harden=@('Local\PDFEditor','Roaming\PDFEditor','Local\Programs\PDFEditor') },
@@ -695,9 +698,11 @@ function Invoke-Action {
     }
 }
 
-function Test-PuaSignedExecutable($Rule, [string]$Path) {
+function Test-PuaVerifiedExecutable($Rule, [string]$Path) {
     if (-not $Path -or [IO.Path]::GetFileName($Path) -ine ($Rule.Name + '.exe')) { return $false }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
+    if ($Rule.ExecutableSha256) { return (Test-PuaFileHash -Path $Path -Hashes $Rule.ExecutableSha256) }
+    if (-not $Rule.SignedPublisher) { return $false }
     try {
         $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
         return ($signature.Status -eq 'Valid' -and $signature.SignerCertificate -and
@@ -705,7 +710,7 @@ function Test-PuaSignedExecutable($Rule, [string]$Path) {
     } catch { return $false }
 }
 
-function Invoke-PuaSignedExecutableSweep($Rule) {
+function Invoke-PuaVerifiedExecutableSweep($Rule) {
     $exe = $Rule.Name + '.exe'
     $paths = New-Object System.Collections.Generic.List[string]
     foreach ($u in $userRoots) {
@@ -718,16 +723,16 @@ function Invoke-PuaSignedExecutableSweep($Rule) {
     }
     foreach ($process in (Get-Process -Name $Rule.Name -ErrorAction SilentlyContinue)) {
         $path = $process.Path
-        if (Test-PuaSignedExecutable $Rule $path) {
+        if (Test-PuaVerifiedExecutable $Rule $path) {
             $paths.Add($path)
-            Invoke-Action "stop signed $exe (PID $($process.Id))" { Stop-Process -InputObject $process -Force -ErrorAction Stop }
+            Invoke-Action "stop verified $exe (PID $($process.Id))" { Stop-Process -InputObject $process -Force -ErrorAction Stop }
         }
     }
     $Rule.Files = @()
     foreach ($path in ($paths | Select-Object -Unique)) {
-        if (Test-PuaSignedExecutable $Rule $path) {
+        if (Test-PuaVerifiedExecutable $Rule $path) {
             $Rule.Files += $path
-            Invoke-Action "signed executable $path" { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+            Invoke-Action "verified executable $path" { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
         }
     }
 }
@@ -1712,8 +1717,8 @@ foreach ($u in $userRoots) {
 # Clean antivirus persistence before the existing full Kingsoft/WPS cleanup
 # removes shared vendor folders and uninstall records.
 foreach ($pua in (@($Puas | Where-Object { $_.Name -eq 'Kingsoft Antivirus' }) + @($Puas | Where-Object { $_.Name -eq 'Kingsoft Office' -and $_.AggressiveKingsoft }) + @($Puas | Where-Object { $_.Name -ne 'Kingsoft Antivirus' -and -not ($_.Name -eq 'Kingsoft Office' -and $_.AggressiveKingsoft) }))) {
-    if ($pua.SignedPublisher) {
-        Invoke-PuaSignedExecutableSweep $pua
+    if ($pua.SignedPublisher -or $pua.ExecutableSha256) {
+        Invoke-PuaVerifiedExecutableSweep $pua
         continue
     }
     if ($pua.Name -eq 'Kingsoft Office' -and $pua.AggressiveKingsoft) {
@@ -1896,9 +1901,9 @@ Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
     ForEach-Object { $residual += "svc: $($_.Name)" }
 
 foreach ($pua in $Puas) {
-    if ($pua.SignedPublisher) {
+    if ($pua.SignedPublisher -or $pua.ExecutableSha256) {
         foreach ($path in $pua.Files) {
-            if (Test-PuaSignedExecutable $pua $path) { $residual += "file: $path" }
+            if (Test-PuaVerifiedExecutable $pua $path) { $residual += "file: $path" }
         }
         continue
     }

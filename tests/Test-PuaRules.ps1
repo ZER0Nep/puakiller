@@ -77,7 +77,7 @@ function Match-Proc([string]$name) {      # exact, case-insensitive kill-list ma
     return $null
 }
 function Match-FolderName([string]$name) {# exact install-folder sweep (driven by Name)
-    foreach ($p in $Puas) { if (-not $p.SignedPublisher -and ($p.Name -ieq $name)) { return $p.Name } }
+    foreach ($p in $Puas) { if (-not $p.SignedPublisher -and -not $p.ExecutableSha256 -and ($p.Name -ieq $name)) { return $p.Name } }
     return $null
 }
 function Match-Alias([string]$name) {     # guarded folder alias (requires on-disk evidence)
@@ -96,6 +96,7 @@ function Match-Signer([string]$subject) { return [bool]($subject -match $BadSign
 
 # Legitimate app / folder / file names that must NEVER be flagged or treated as a PUA folder.
 $BENIGN_NAMES = @(
+  'PDFView','PDFView.exe','C:\Program Files\LyX\PDFView.exe',
   'PDFPrime','PDFPrime.exe','ManualzPDF','ManualzPDF.exe','JustAskJackyNotes','C:\Tools\node.exe',
   'Chrome','Google\Chrome','Edge','Microsoft\Edge','Mozilla Firefox','Firefox','Brave',
   'BraveSoftware','Visual Studio Code','Code','Slack','Discord','Zoom','Spotify','Steam',
@@ -238,7 +239,7 @@ Write-Host "== PARITY: both scripts must define identical rules ==" -ForegroundC
 foreach ($file in @($Hosted,$Local)) {
     & {
         $ast = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$null)
-        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-PuaSignedExecutable' }, $true)
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-PuaVerifiedExecutable' }, $true)
         . ([scriptblock]::Create($fn.Extent.Text))
         function Test-Path { param($LiteralPath,$PathType,$ErrorAction) return $true }
         function Get-AuthenticodeSignature { param($LiteralPath,$ErrorAction) return $fixture }
@@ -246,18 +247,27 @@ foreach ($file in @($Hosted,$Local)) {
         $cert | Add-Member ScriptMethod GetNameInfo { param($type,$issuer) return $this.Publisher }
         $fixture = @{ Status='Valid'; SignerCertificate=$cert }
         $rules = Get-ScriptVar $file 'Puas'
+        $hashFn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-PuaFileHash' }, $true)
+        . ([scriptblock]::Create($hashFn.Extent.Text))
+        function Get-FileHash { param($LiteralPath,$Algorithm,$ErrorAction) return @{ Hash=$observedHash } }
+        $pdfView = $rules | Where-Object { $_.Name -eq 'PDFView' }
+        $observedHash = 'b15c047d28669d24ce4609db7312b86b1a7a6e5e8e68943ce8305bf3fe0596fc'
+        Check (Test-PuaVerifiedExecutable $pdfView 'C:\Downloads\PDFView.exe') 'reported PDFView sample must match'
+        $observedHash = '0' * 64
+        Check (-not (Test-PuaVerifiedExecutable $pdfView 'C:\Downloads\PDFView.exe')) 'same filename with different contents must survive'
+        Check (-not ($pdfView.Proc -or $pdfView.Rx -or $pdfView.Pub -or $pdfView.Harden)) 'PDFView must not trigger general cleanup by name'
         foreach ($name in @('PDFPrime','ManualzPDF')) {
             $rule = $rules | Where-Object { $_.Name -eq $name }
             $path = "C:\Downloads\$name.exe"
             $cert.Publisher = 'MARKET FUSION INNOVATIONS LLC'
             $fixture.Status = 'Valid'
-            Check (Test-PuaSignedExecutable $rule $path) "$name with verified signer must match"
-            Check (-not (Test-PuaSignedExecutable $rule 'C:\Downloads\OtherEditor.exe')) 'publisher alone must not match'
+            Check (Test-PuaVerifiedExecutable $rule $path) "$name with verified signer must match"
+            Check (-not (Test-PuaVerifiedExecutable $rule 'C:\Downloads\OtherEditor.exe')) 'publisher alone must not match'
             $fixture.Status = 'HashMismatch'
-            Check (-not (Test-PuaSignedExecutable $rule $path)) 'invalid signature must not match'
+            Check (-not (Test-PuaVerifiedExecutable $rule $path)) 'invalid signature must not match'
             $fixture.Status = 'Valid'
             $cert.Publisher = 'Spireframe Software'
-            Check (-not (Test-PuaSignedExecutable $rule $path)) 'unrelated PDF editor must survive'
+            Check (-not (Test-PuaVerifiedExecutable $rule $path)) 'unrelated PDF editor must survive'
         }
     }
 }
