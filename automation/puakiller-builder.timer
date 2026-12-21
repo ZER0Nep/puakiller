@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch main for merged PUA library changes
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

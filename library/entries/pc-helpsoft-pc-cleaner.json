@@ -1,0 +1,13 @@
+{
+  "id": "pc-helpsoft-pc-cleaner",
+  "label": "PC HelpSoft PC Cleaner",
+  "names": [
+    "PC HelpSoft PC Cleaner",
+    "PC HelpSoft PC Cleaner Platinum",
+    "PC Cleaner v6.2"
+  ],
+  "folders": [
+    "PC HelpSoft PC Cleaner"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-pchelpsoft"
+}

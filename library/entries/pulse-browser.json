@@ -1,0 +1,18 @@
+{
+  "id": "pulse-browser",
+  "label": "Pulse Browser",
+  "names": [
+    "Pulse Browser",
+    "PulseBrowser"
+  ],
+  "folders": [
+    "PulseSoftware",
+    "Pulse Browser"
+  ],
+  "markers": [
+    "PulseBrowser.exe",
+    "Application/PulseBrowser.exe",
+    "PulseBrowser/Application/PulseBrowser.exe"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L461"
+}

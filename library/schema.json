@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PUA Killer library entry",
+  "description": "One product per file. The repository checks the filename and case-insensitive duplicates separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "label", "source"],
+  "properties": {
+    "id": {
+      "description": "Stable ID matching the filename without .json",
+      "$ref": "#/$defs/literal",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "label": {
+      "$ref": "#/$defs/literal",
+      "description": "Product name shown in the log"
+    },
+    "names": {
+      "description": "Exact display names in Windows Installed apps",
+      "type": "array",
+      "items": { "$ref": "#/$defs/literal" },
+      "maxItems": 32,
+      "uniqueItems": true,
+      "default": []
+    },
+    "folders": {
+      "description": "Product folders relative to the application roots checked by the scanner",
+      "type": "array",
+      "items": { "$ref": "#/$defs/path" },
+      "maxItems": 32,
+      "uniqueItems": true,
+      "default": []
+    },
+    "markers": {
+      "description": "Executable paths relative to each product folder",
+      "type": "array",
+      "items": { "$ref": "#/$defs/executable" },
+      "maxItems": 32,
+      "uniqueItems": true,
+      "default": []
+    },
+    "hashes": {
+      "description": "SHA-256 digests of complete executable files",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[a-f0-9]{64}$"
+      },
+      "maxItems": 128,
+      "uniqueItems": true,
+      "default": []
+    },
+    "hashFilename": {
+      "description": "Restrict hash matches to this executable basename",
+      "$ref": "#/$defs/executable",
+      "pattern": "^[^/]+$"
+    },
+    "source": {
+      "description": "Public HTTPS evidence for the product and its indicators",
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 512,
+      "format": "uri",
+      "pattern": "^https://(?:[A-Za-z0-9-]+\\.)+[A-Za-z0-9-]+(?:/[!-~]*)?$",
+      "not": { "pattern": "[\\s\\\\<>\"]" }
+    }
+  },
+  "anyOf": [
+    { "required": ["names"], "properties": { "names": { "minItems": 1 } } },
+    { "$ref": "#/$defs/hasHashes" },
+    {
+      "required": ["folders", "markers"],
+      "properties": {
+        "folders": { "minItems": 1 },
+        "markers": { "minItems": 1 }
+      }
+    }
+  ],
+  "dependentSchemas": {
+    "hashFilename": { "$ref": "#/$defs/hasHashes" }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["markers"], "properties": { "markers": { "minItems": 1 } } },
+      "then": { "required": ["folders"], "properties": { "folders": { "minItems": 1 } } }
+    },
+    {
+      "if": {
+        "anyOf": [
+          { "properties": { "id": { "const": "pdf-view" } } },
+          { "properties": { "label": { "pattern": "^[Pp][Dd][Ff][Vv][Ii][Ee][Ww]$" } } }
+        ]
+      },
+      "then": {
+        "required": ["hashFilename"],
+        "properties": {
+          "hashFilename": { "const": "PDFView.exe" },
+          "names": { "maxItems": 0 },
+          "markers": { "maxItems": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "hasHashes": {
+      "required": ["hashes"],
+      "properties": { "hashes": { "minItems": 1 } }
+    },
+    "literal": {
+      "$ref": "#/$defs/path",
+      "maxLength": 100,
+      "pattern": "^[^/]+$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 403,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._()+,-]{0,99}(?:/[A-Za-z0-9][A-Za-z0-9 ._()+,-]{0,99}){0,3}$",
+      "allOf": [
+        { "not": { "pattern": "\\.\\.|[. ](?:/|$)|[\\r\\n]" } },
+        {
+          "description": "Preserve the product exclusions enforced by the scanner.",
+          "not": {
+            "pattern": "[Ww][Pp][Ss]|[Kk][Ii][Nn][Gg][Ss][Oo][Ff][Tt]|[Aa][Nn][Tt][Ii][ -]?[Vv][Ii][Rr][Uu][Ss]|[Dd][Ee][Ff][Ee][Nn][Dd][Ee][Rr]|[Ss][Ee][Cc][Uu][Rr][Ii][Tt][Yy]|[Mm][Aa][Nn][Uu][Aa][Ll][Zz][Pp][Dd][Ff]|[Pp][Dd][Ff][Pp][Rr][Ii][Mm][Ee]"
+          }
+        },
+        {
+          "not": {
+            "pattern": "(?:^|/)(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9]) *(?:[./]|$)"
+          }
+        }
+      ]
+    },
+    "executable": {
+      "$ref": "#/$defs/path",
+      "pattern": "\\.[Ee][Xx][Ee]$"
+    }
+  }
+}

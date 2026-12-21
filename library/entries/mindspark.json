@@ -1,0 +1,16 @@
+{
+  "id": "mindspark",
+  "label": "Mindspark",
+  "names": [
+    "Mindspark",
+    "Mindspark Toolbar",
+    "MapsGalaxy Internet Explorer Toolbar",
+    "DailyWellnessGuide Internet Explorer Toolbar",
+    "ProductManualsGuide Internet Explorer Homepage and New Tab",
+    "FromDocToPDF Internet Explorer Homepage and New Tab"
+  ],
+  "folders": [
+    "Mindspark"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-mindspark"
+}

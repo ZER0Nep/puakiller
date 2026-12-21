@@ -1,0 +1,17 @@
+{
+  "id": "solid-documents",
+  "label": "SolidDocuments",
+  "names": [
+    "SolidDocuments"
+  ],
+  "folders": [
+    "SolidDocuments"
+  ],
+  "markers": [
+    "SolidDocuments.App.exe"
+  ],
+  "hashes": [
+    "e71f26175f0bd7e3ad4b655ad84195fbb50c283a3570486801e2971a721f05a7"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L378"
+}

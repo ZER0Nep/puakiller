@@ -1,0 +1,11 @@
+{
+  "id": "bit-cleaner",
+  "label": "BitCleaner",
+  "names": [
+    "BitCleaner"
+  ],
+  "folders": [
+    "BitCleaner"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-bitcleaner"
+}

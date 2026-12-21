@@ -1,0 +1,4 @@
+/rust/** text eol=lf
+/library/** text eol=lf
+/automation/** text eol=lf
+/.github/workflows/library.yml text eol=lf

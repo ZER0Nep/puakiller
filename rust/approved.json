@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "artificius-browser",
+      "label": "Artificius Browser (Dragon Boss)",
+      "folders": [
+        "Artificius Browser Solutions",
+        "Artificius Browser"
+      ],
+      "hashes": [
+        "bd62d3808ef29c557da64b412c4422935a641c22e2bdcfe5128c96f2ff5b5e99"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L326"
+    },
+    {
+      "id": "document-transform",
+      "label": "Document Transform",
+      "folders": [
+        "DocumentTransform",
+        "Document Transform"
+      ],
+      "hashes": [
+        "5861bfe3fe17cac44241715d2b9c383cef3bea165de2cf2ebac6ec69f51dce6c"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L296"
+    },
+    {
+      "id": "goo-pdf",
+      "label": "GooPDF",
+      "folders": [
+        "GooPDF"
+      ],
+      "hashes": [
+        "af74f8974df1bff1c938a6f8f585cc8b5f370c98d41e7c5f476a4abda3cbfa2e",
+        "a1ed75d974ebd5135d3cbb6889f96ed8ce63991fc73eeb10898496d7fa3c2628"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L354"
+    },
+    {
+      "id": "install-core",
+      "label": "InstallCore",
+      "folders": [
+        "InstallCore"
+      ],
+      "hashes": [
+        "a8fc9b2be17cf5ee2669b3300686ff4da9d9201879fa33dd807772dfb2b12d63",
+        "f46635181f943073bac0bf4ac80ab1b6822d49b1b9c6e3465977565532ea93ac",
+        "7d172519bc84cd190b00006c5d2d41b95ba3c86b142037c9369a70ea44e4b04e",
+        "1603cb16b80b16c897417a62c43becfe3bcedbe07022413bb68f86c57e6d4171",
+        "cf33aacbf2b62493c13108b0e4853a65ca0185cd6a65a7bd5b6e5a13ea4497e6"
+      ],
+      "source": "https://www.enigmasoftware.com/installcore-removal/"
+    },
+    {
+      "id": "just-ask-jacky",
+      "label": "JustAskJacky",
+      "folders": [
+        "JustAskJacky"
+      ],
+      "hashes": [
+        "8ecd3c8c126be7128bf654456d171284f03e4f212c27e1b33f875b8907a7bc65"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L209"
+    },
+    {
+      "id": "my-pdf-software",
+      "label": "My PDF Software",
+      "folders": [
+        "MyPdfSoftware",
+        "My PDF Software"
+      ],
+      "hashes": [
+        "4365f595f7d9626eb25d229efe2d4f8160d9fafc2ed975505c1832df3664c7dd"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L370"
+    },
+    {
+      "id": "one-browser",
+      "label": "OneBrowser",
+      "folders": [
+        "OneBrowser",
+        "OB"
+      ],
+      "hashes": [
+        "fec95ba8075aafc0ce71c25a566a472821edd8b8e7cc32960a881992ce7ae957"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L255"
+    },
+    {
+      "id": "one-launch",
+      "label": "OneLaunch",
+      "folders": [
+        "OneLaunch"
+      ],
+      "hashes": [
+        "6208acc0f0333a79efcb375e127926116cc771d6d6585098206b6f99c79609e0"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L321"
+    },
+    {
+      "id": "pc-app-store",
+      "label": "PCAppStore",
+      "folders": [
+        "PCAppStore",
+        "PC App Store"
+      ],
+      "hashes": [
+        "e8a2b565985d912488fd0a3dc5217aef049143e247bbf6b3fbf0907fac04fd3d"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L310"
+    },
+    {
+      "id": "pdf-spark",
+      "label": "PDF Spark",
+      "folders": [
+        "PDF Spark",
+        "PDFSpark"
+      ],
+      "hashes": [
+        "51c9dd59e1f32dd8d2e61ee600e08bdb78d1fc0530dbcd0fccea57ba85037fe4",
+        "47f65352a88a15fbf35e61ba2d7be374850b345d00c572c2988a2fd366803f71",
+        "b7c46a68f8aefa3baecb64f8f022fb2af93a2ae5c8b5c16233b7701a25f0bec9",
+        "8ee6e0d63b89d920dc627fca1af5f19653d51e8318adb064cc4f122576e780ce",
+        "df00f9484fce6791a5dcfd5ac70ab7f91d94a182e01cb048e1b24f8c0789cf33",
+        "e7dce4a36c432609cc9be4c8ee165ee06f5ffae7fb68fd660c39f7c8e9c206a2",
+        "586c280401be7199928a8893039b23091e95848bbcb41a6df109a32f812927fe",
+        "a41750524e50de95da2142d490fed187d5621e92f7f733f9eedc723163481c4a"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L287"
+    },
+    {
+      "id": "pdf-view",
+      "label": "PDFView",
+      "folders": [
+        "PDFView"
+      ],
+      "hashes": [
+        "b15c047d28669d24ce4609db7312b86b1a7a6e5e8e68943ce8305bf3fe0596fc"
+      ],
+      "hashFilename": "PDFView.exe",
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L216"
+    },
+    {
+      "id": "solid-documents",
+      "label": "SolidDocuments",
+      "folders": [
+        "SolidDocuments"
+      ],
+      "hashes": [
+        "e71f26175f0bd7e3ad4b655ad84195fbb50c283a3570486801e2971a721f05a7"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L378"
+    },
+    {
+      "id": "u-file",
+      "label": "UFile",
+      "folders": [
+        "UFile"
+      ],
+      "hashes": [
+        "6bb5a82d9acd6d846d5ebd928ec8eec8c0ac67cf7a76d3c6b0e225169fd382e3"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L362"
+    },
+    {
+      "id": "web-companion",
+      "label": "Web Companion (Lavasoft)",
+      "folders": [
+        "Web Companion",
+        "Lavasoft/Web Companion"
+      ],
+      "hashes": [
+        "be2a29b717564c78912fe6caab8a0d2f9484ef705fc23ca165550f522436a9fe"
+      ],
+      "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L302"
+    }
+  ]
+}

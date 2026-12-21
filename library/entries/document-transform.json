@@ -1,0 +1,20 @@
+{
+  "id": "document-transform",
+  "label": "Document Transform",
+  "names": [
+    "Document Transform",
+    "DocumentTransform"
+  ],
+  "folders": [
+    "DocumentTransform",
+    "Document Transform"
+  ],
+  "markers": [
+    "DocumentTransform.exe",
+    "Document Transform.exe"
+  ],
+  "hashes": [
+    "5861bfe3fe17cac44241715d2b9c383cef3bea165de2cf2ebac6ec69f51dce6c"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L296"
+}

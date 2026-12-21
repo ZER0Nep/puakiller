@@ -1,0 +1,95 @@
+"""Exercise the state transitions and GitHub release gates entirely offline."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import watch as w
+
+class Watcher(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.settings={"baseline":"old"}
+        for name,value in [("STATE",self.root),("latest",lambda:"main")]:
+            p=patch.object(w,name,value)
+            p.start()
+            self.addCleanup(p.stop)
+        for name in ("snapshot","build","update_catalog","publish","api","run"):
+            p=patch.object(w,name)
+            self.addCleanup(p.stop)
+            setattr(self,name,p.start())
+        self.snapshot.return_value=("base","old")
+        self.build.return_value=self.root
+        self.update_catalog.return_value="generated"
+        (self.root/"catalog.json").write_text("{}")
+        w.tick(self.settings,"initialize")
+        self.assertFalse(self.publish.called or self.build.called or self.api.called)
+
+    def test_skip_metadata_then_release_once(self):
+        self.snapshot.return_value=("metadata","old")
+        w.tick(self.settings,"watch")
+        self.build.assert_not_called()
+        self.snapshot.return_value=("main","new")
+        w.tick(self.settings,"watch")
+        self.publish.assert_called_once_with("generated","new","2.1.0",self.root)
+        self.snapshot.return_value=("generated","new")
+        w.tick(self.settings,"watch")
+        self.publish.assert_called_once()
+        self.snapshot.return_value=("main","next")
+        w.tick(self.settings,"watch")
+        self.assertEqual(self.publish.call_args.args[2],"2.1.1")
+
+    def test_failures_do_not_advance(self):
+        self.snapshot.return_value=("changed-during-build","new")
+        with self.assertRaises(RuntimeError):
+            w.tick(self.settings,"watch")
+        self.snapshot.return_value=("main","new")
+        self.publish.side_effect=RuntimeError("remote error")
+        with self.assertRaises(RuntimeError):
+            w.tick(self.settings,"watch")
+        self.assertEqual(json.loads((self.root/"state.json").read_text())["entries"],"old")
+        with self.assertRaises(RuntimeError):
+            w.tick(self.settings,"initialize")
+
+    def test_bad_release_digest_and_incomplete_upload(self):
+        good={"name":"example","digest":"sha256:abc","state":"uploaded"}
+        want={"example":"sha256:abc"}
+        w.verify_assets({"assets":[good]},want)
+        for assets in ([],[good,good],[dict(good,digest="wrong")],[dict(good,state="starter")]):
+            with self.assertRaises(RuntimeError):
+                w.verify_assets({"assets":assets},want)
+
+class Publication(unittest.TestCase):
+    def test_only_complete_drafts_become_public(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)
+            for name in w.ASSETS:
+                (out/name).write_text(name)
+            digest=w.digests(out)
+            for corrupt in [False,True]:
+                uploaded=[]
+                draft={"id":123,"draft":True,"assets":uploaded,"body":"<!-- puakiller-library entries -->"}
+                def api(path,method="GET",body=None):
+                    if path.startswith("releases?"):return []
+                    if method=="PATCH":
+                        self.assertFalse(corrupt)
+                        self.assertEqual(len(uploaded),3)
+                        draft.update(body,tag_name="v2.1.0")
+                    return draft
+                def run(*cmd):
+                    if cmd[:3]==("gh","release","upload"):
+                        name=cmd[4].name
+                        uploaded.append({"name":name,"state":"uploaded","digest":"bad" if corrupt else digest[name]})
+                    return b""
+                with patch.object(w,"api",api),patch.object(w,"run",run),patch.object(w,"latest",lambda:"head"):
+                    if corrupt:
+                        with self.assertRaises(RuntimeError):
+                            w.publish("head","entries","2.1.0",out)
+                    else:
+                        w.publish("head","entries","2.1.0",out)
+                    self.assertEqual(draft["draft"],corrupt)
+
+if __name__=="__main__":
+    unittest.main()

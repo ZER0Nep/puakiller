@@ -1,0 +1,21 @@
+{
+  "id": "artificius-browser",
+  "label": "Artificius Browser (Dragon Boss)",
+  "names": [
+    "Artificius Browser (Dragon Boss)",
+    "Artificius Browser Solutions",
+    "Artificius Browser"
+  ],
+  "folders": [
+    "Artificius Browser Solutions",
+    "Artificius Browser"
+  ],
+  "markers": [
+    "ArtificiusUpdater.exe",
+    "Artificius Browser/Application/ArtificiusBrowser.exe"
+  ],
+  "hashes": [
+    "bd62d3808ef29c557da64b412c4422935a641c22e2bdcfe5128c96f2ff5b5e99"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L326"
+}

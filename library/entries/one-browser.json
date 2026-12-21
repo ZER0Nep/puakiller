@@ -1,0 +1,22 @@
+{
+  "id": "one-browser",
+  "label": "OneBrowser",
+  "names": [
+    "OneBrowser"
+  ],
+  "folders": [
+    "OneBrowser",
+    "OB"
+  ],
+  "markers": [
+    "OneBrowser.exe",
+    "OBUpdateService.exe",
+    "OneBUpdateService.exe",
+    "Application/OneBrowser.exe",
+    "OneBrowser/Application/OneBrowser.exe"
+  ],
+  "hashes": [
+    "fec95ba8075aafc0ce71c25a566a472821edd8b8e7cc32960a881992ce7ae957"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L255"
+}

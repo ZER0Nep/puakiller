@@ -1,0 +1,24 @@
+{
+  "id": "web-companion",
+  "label": "Web Companion (Lavasoft)",
+  "names": [
+    "Web Companion",
+    "Web Companion (Lavasoft)"
+  ],
+  "folders": [
+    "Web Companion",
+    "Lavasoft/Web Companion"
+  ],
+  "markers": [
+    "CompanionService.WinService.exe",
+    "mitm_install_tool_dci.exe",
+    "DCIService.exe",
+    "WebCompanion.exe",
+    "WebCompanionInstaller.exe",
+    "Web Companion/Application/WebCompanion.exe"
+  ],
+  "hashes": [
+    "be2a29b717564c78912fe6caab8a0d2f9484ef705fc23ca165550f522436a9fe"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L302"
+}

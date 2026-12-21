@@ -1,0 +1,12 @@
+{
+  "id": "pc-accelerate-pro",
+  "label": "PC Accelerate Pro",
+  "names": [
+    "PC Accelerate Pro",
+    "PCAcceleratePro"
+  ],
+  "folders": [
+    "PC Accelerate Pro"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-pcacceleratepro"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "web-bar",
+  "label": "WebBar",
+  "names": [
+    "WebBar",
+    "Web Bar",
+    "WebBar Toolbar",
+    "WebBar Toolbar 5.5.5995.17222"
+  ],
+  "folders": [
+    "WebBar"
+  ],
+  "source": "https://www.microsoft.com/en-us/wdsi/threats/malware-encyclopedia-description?Name=PUA%3AWin32%2FWebBar"
+}

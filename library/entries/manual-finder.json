@@ -1,0 +1,28 @@
+{
+  "id": "manual-finder",
+  "label": "ManualFinder",
+  "names": [
+    "ManualFinder",
+    "ManualFinderApp",
+    "AllManualsReader",
+    "OpenMyManual",
+    "ManualReaderPro",
+    "TotalUserManuals"
+  ],
+  "folders": [
+    "ManualFinder",
+    "ManualFinderApp",
+    "AllManualsReader",
+    "OpenMyManual",
+    "ManualReaderPro",
+    "TotalUserManuals"
+  ],
+  "markers": [
+    "ManualFinderApp.exe",
+    "AllManualsReader.exe",
+    "OpenMyManual.exe",
+    "ManualReaderPro.exe",
+    "TotalUserManuals.exe"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L264"
+}

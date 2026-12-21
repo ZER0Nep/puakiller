@@ -1,0 +1,16 @@
+{
+  "id": "one-start-ai",
+  "label": "OneStart",
+  "names": [
+    "OneStart",
+    "OneStart.ai"
+  ],
+  "folders": [
+    "OneStart.ai"
+  ],
+  "markers": [
+    "onestart.exe",
+    "OneStart/Application/onestart.exe"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L237"
+}

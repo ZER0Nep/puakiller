@@ -1,0 +1,12 @@
+{
+  "id": "relevant-knowledge",
+  "label": "RelevantKnowledge",
+  "names": [
+    "RelevantKnowledge",
+    "Relevant Knowledge"
+  ],
+  "folders": [
+    "RelevantKnowledge"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-relevantknowledge"
+}

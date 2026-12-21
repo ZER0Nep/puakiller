@@ -1,0 +1,20 @@
+{
+  "id": "install-core",
+  "label": "InstallCore",
+  "names": [
+    "InstallCore",
+    "Kasosala",
+    "Hotafine"
+  ],
+  "folders": [
+    "InstallCore"
+  ],
+  "hashes": [
+    "a8fc9b2be17cf5ee2669b3300686ff4da9d9201879fa33dd807772dfb2b12d63",
+    "f46635181f943073bac0bf4ac80ab1b6822d49b1b9c6e3465977565532ea93ac",
+    "7d172519bc84cd190b00006c5d2d41b95ba3c86b142037c9369a70ea44e4b04e",
+    "1603cb16b80b16c897417a62c43becfe3bcedbe07022413bb68f86c57e6d4171",
+    "cf33aacbf2b62493c13108b0e4853a65ca0185cd6a65a7bd5b6e5a13ea4497e6"
+  ],
+  "source": "https://www.enigmasoftware.com/installcore-removal/"
+}

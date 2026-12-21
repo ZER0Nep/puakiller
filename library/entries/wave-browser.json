@@ -1,0 +1,12 @@
+{
+  "id": "wave-browser",
+  "label": "Wave Browser",
+  "names": [
+    "Wave Browser",
+    "WaveBrowser"
+  ],
+  "folders": [
+    "Wave Browser"
+  ],
+  "source": "https://www.malwarebytes.com/blog/detections/pup-optional-wave"
+}

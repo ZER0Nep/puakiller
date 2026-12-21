@@ -1,0 +1,17 @@
+{
+  "id": "just-ask-jacky",
+  "label": "JustAskJacky",
+  "names": [
+    "JustAskJacky"
+  ],
+  "folders": [
+    "JustAskJacky"
+  ],
+  "markers": [
+    "JustAskJacky.exe"
+  ],
+  "hashes": [
+    "8ecd3c8c126be7128bf654456d171284f03e4f212c27e1b33f875b8907a7bc65"
+  ],
+  "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L209"
+}
