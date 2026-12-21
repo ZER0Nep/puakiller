@@ -15,6 +15,6 @@ Installed a PC cleaner that needs a PC cleaner? Give us its name.
 }
 ```
 
-Names flag apps for review. Deletion requires a [maintainer-approved hash](../rust/approved.json) in a release.
+Names only flag apps. For online removal, include the exact EXE SHA-256 and a [complete rule](schema.json). `ZER0Nep` must **Approve** the final commit of your PR before merging. Changed something? Get it reviewed again.
 
 [JSON schema](schema.json) · [Full example](entries/wave-browser.json)

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Release watcher. Only the installed copy runs. Never check out a contributor branch."""
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -10,6 +9,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
+import time
+
+# The service uses -I. Import helper modules only from the installed directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signing
 
 REPO = "ZER0Nep/puakiller"
 REMOTE = f"https://github.com/{REPO}.git"
@@ -19,6 +24,7 @@ BIN_SOURCES = ("puakiller-l.rs", "puakiller-o.rs")
 ASSETS = ("puakiller-l.exe", "puakiller-o.exe", "SHA256SUMS.txt")
 ENTRY = re.compile(r"library/entries/[a-z0-9]+(?:-[a-z0-9]+)*\.json")
 CATALOG = "library/catalog.json"
+SIGNED = "library/signed.json"
 
 def require(ok, reason):
     if not ok:
@@ -32,7 +38,16 @@ def api(endpoint, method="GET", body=None):
     args = ["gh", "api", "--method", method, f"repos/{REPO}/{endpoint}"]
     if body is not None:
         args += ["--input", "-"]
-    return json.loads(run(*args, data=json.dumps(body).encode() if body is not None else None))
+    result = json.loads(run(*args, data=json.dumps(body).encode() if body is not None else None))
+    # A webhook may arrive before GitHub has indexed the merge. Only retry
+    # this read. Never retry writes or turn missing reviews into approvals.
+    if method == "GET" and re.fullmatch(r"commits/[0-9a-f]{40}/pulls[?]per_page=100&page=1", endpoint):
+        for delay in (2, 5):
+            if result != []:
+                break
+            time.sleep(delay)
+            result = json.loads(run(*args))
+    return result
 
 def git(*args):
     return run("git", "--git-dir", STATE/"mirror.git", *args)
@@ -107,17 +122,27 @@ def build(config, work, head, version):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def update_catalog(head, lib):
-    if git("show",head+":"+CATALOG)==lib:
+def update_catalog(head, lib, signed):
+    files = {CATALOG:lib, SIGNED:signed}
+    current = {}
+    for item in git("ls-tree", "-z", head, *files).split(b"\0"):
+        if item:
+            meta, path = item.split(b"\t", 1)
+            mode, kind, blob = meta.split()
+            if mode == b"100644" and kind == b"blob":
+                current[path.decode()] = oid(blob)
+    if all(current.get(p) == oid(run("git", "hash-object", "--stdin", data=body))
+           for p,body in files.items()):
         return head
     # Build the commit against this exact parent. A competing push causes a
     # non-fast-forward rejection. No forced updates and no edits to entries.
     tree = api("git/trees","POST",{
         "base_tree":oid(git("rev-parse",head+"^{tree}")),
-        "tree":[{"path":CATALOG,"mode":"100644","type":"blob","content":lib.decode("utf-8")}]
+        "tree":[{"path":p,"mode":"100644","type":"blob","content":body.decode("utf-8")}
+                for p,body in files.items()]
     })
     commit = api("git/commits","POST",{
-        "message":"Refresh the generated PUA catalog", "parents":[head], "tree":tree["sha"]
+        "message":"Publish the validated PUA catalog and signed approvals", "parents":[head], "tree":tree["sha"]
     })["sha"]
     require(re.fullmatch(r"[a-f0-9]{40}",commit), "invalid generated commit")
     api("git/refs/heads/main","PATCH",{"sha":commit,"force":False})
@@ -151,7 +176,7 @@ def publish(head, entries, version, out):
             "tag_name":tag, "target_commitish":head, "name":"PUA Killer "+tag, "draft":True,
             "body":"Windows x64. Both builds are unsigned. Compare the downloads against SHA256SUMS.txt.\n\n"
                 "- **puakiller-l.exe** uses the included library offline.\n"
-                "- **puakiller-o.exe** fetches the latest validated library from GitHub and falls back to the embedded copy.\n\n"
+                "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
                 "Other matches are logged for review.\n\n"+marker
         })
@@ -184,17 +209,19 @@ def tick(config, mode):
     path = STATE/"state.json"
     state = json.loads(path.read_bytes()) if path.exists() else None
     if mode=="watch":
-        require(state is not None, "initialize the migration baseline explicitly first")
-        if latest()==state["head"]:
+        require(state is not None, "restore the release and signing state before starting")
+        if (state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
+                and latest()==state["head"]):
             return
     head, entries = snapshot(config)
-    if mode=="initialize":
-        require(state is None and entries==config["baseline"],"refusing to skip an existing change")
-        save({"head":head,"entries":entries,"next_patch":0})
-        print("Armed at migration baseline. No release created.")
-        return
-    if mode=="watch" and entries==state["entries"]:
-        save({**state,"head":head})
+    ledger = STATE/"signed-state.json"
+    require(mode in ("watch", "test"), "unsupported mode")
+    if mode=="watch" and entries==state["entries"] and state.get("signed_at") and (
+            json.loads(ledger.read_bytes())["entries"] == entries):
+        lib, signed, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
+        require(latest()==head, "main changed during catalog check")
+        head = update_catalog(head, lib, signed)
+        save({**state,"head":head,"signed_at":issued})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -206,16 +233,18 @@ def tick(config, mode):
             print("Build verified. No GitHub writes.")
             return
         require(latest()==head, "main changed during build, retrying on the next tick")
-        head = update_catalog(head,(out/"catalog.json").read_bytes())
+        lib, signed, issued = signing.prepare(ledger, config, state, head, entries,
+                                             (out/"catalog.json").read_bytes(), git, api, REMOTE)
+        head = update_catalog(head, lib, signed)
         publish(head,entries,version,out)
-        save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version})
+        save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,"signed_at":issued})
         print("Published",version,entries)
 
 def main():
     import fcntl
     os.umask(0o077)
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["initialize","test","watch"])
+    parser.add_argument("mode",choices=["test","watch"])
     args=parser.parse_args()
     os.environ.update(GIT_TERMINAL_PROMPT="0",GH_PROMPT_DISABLED="1",GH_PAGER="cat",
                       GIT_CONFIG_GLOBAL="/dev/null",GIT_CONFIG_NOSYSTEM="1")

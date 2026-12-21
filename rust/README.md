@@ -2,7 +2,10 @@
 
 No pop-up. You've clicked enough of those.
 
-Each run **permanently deletes** confirmed EXEs with [approved hashes](approved.json). Name matches get logged. Check your console or the logs.
+Only confirmed EXEs with approved hashes are **permanently deleted**. Name matches get logged.
+
+- `-l` uses [bundled approvals](approved.json) offline.
+- `-o` v2.1.1+ checks the signed library each run. Look for `Ed25519 verified` and the sequence number. If the feed is missing, invalid, expired or older than the last accepted version, bundled rules run in **detection only** mode.
 
 | Run as | Profiles scanned | Logs |
 | --- | --- | --- |
@@ -24,7 +27,7 @@ From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 docker build -t pua-builder:1.100.1 rust/build
 mkdir -p rust/.cargo-cache rust/target
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.0 pua-builder:1.100.1 python3 build/release.py
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.1 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 

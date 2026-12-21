@@ -68,6 +68,8 @@ pub struct Run {
     // Product IDs span profiles and batches. Several files can belong to one product.
     products_found: HashSet<String>,
     products_with_removals: HashSet<String>,
+    #[cfg(feature = "online")]
+    base: PathBuf,
     log: File,
     current_exe: PathBuf,
     started: std::time::Instant,
@@ -91,6 +93,8 @@ impl Run {
             .share_mode(FILE_SHARE_READ.0)
             .open(&path)?;
         let mut run = Self {
+            #[cfg(feature = "online")]
+            base,
             log,
             totals: Totals::default(),
             scan: scan::Stats::default(),
@@ -106,6 +110,11 @@ impl Run {
         ))?;
         run.log.sync_data()?;
         Ok(run)
+    }
+
+    #[cfg(feature = "online")]
+    pub fn base(&self) -> &Path {
+        &self.base
     }
 
     pub fn note(&mut self, message: &str) -> io::Result<()> {

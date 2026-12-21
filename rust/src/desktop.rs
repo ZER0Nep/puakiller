@@ -304,13 +304,30 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     } else {
         None
     };
-    let (catalog, status) = match catalog_for_run {
-        CatalogSource::Embedded => crate::catalog::local(),
+    // Keep the exclusive checkpoint handle until every action has finished.
+    #[cfg(feature = "online")]
+    let checkpoint = std::cell::OnceCell::new();
+    let (catalog, approvals, status) = match catalog_for_run {
+        CatalogSource::Embedded => {
+            let (catalog, status) = crate::catalog::local();
+            (catalog, None, status)
+        }
         #[cfg(feature = "online")]
-        CatalogSource::GitHub(request) => crate::catalog::online(request.finish()),
+        CatalogSource::GitHub(request) => {
+            let (catalog, reviewed, status) =
+                crate::catalog::online(request.finish(), |sequence, digest| {
+                    crate::checkpoint::remember(log.base(), sequence, digest)
+                        .is_ok_and(|lock| checkpoint.set(lock).is_ok())
+                });
+            // An empty online approval list is intentional, including on fallback.
+            (catalog, Some(reviewed), status)
+        }
     };
     log.note(&status)?;
-    let index = Index::new(&catalog.entries);
+    let index = match approvals {
+        Some(reviewed) => Index::build(&catalog.entries, reviewed),
+        None => Index::new(&catalog.entries),
+    };
     let mut report = Report::default();
     report.skipped = registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),

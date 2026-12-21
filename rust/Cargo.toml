@@ -1,6 +1,6 @@
 [package]
 name = "pua-killer"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 publish = false
 
@@ -15,7 +15,7 @@ required-features = ["online"]
 
 [features]
 default = []
-online = ["windows/Win32_Networking_WinHttp"]
+online = ["windows/Win32_Networking_WinHttp", "dep:ed25519-dalek"]
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -24,7 +24,8 @@ serde_json = "1"
 [dependencies]
 sha2 = "0.10.9"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+ed25519-dalek = { version = "2.2.0", optional = true, default-features = false, features = ["std", "fast"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

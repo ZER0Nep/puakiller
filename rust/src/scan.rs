@@ -16,8 +16,8 @@ pub fn rules() -> Vec<Rule> {
     crate::catalog::embedded().entries
 }
 
-// Pin destructive decisions to the shipped indicators, even if a feed is compromised.
-// A live update can add detections or retire an indicator immediately.
+// The offline release carries its own approvals. Online approvals are exact
+// rules from the verified catalog, or an empty list if verification failed.
 pub struct Index<'a> {
     active: &'a [Rule],
     reviewed: Vec<Rule>,
@@ -32,7 +32,7 @@ impl<'a> Index<'a> {
     pub fn rule_count(&self) -> usize {
         self.active.len()
     }
-    fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
+    pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
         let mut hashes = HashMap::<&str, Vec<usize>>::new();
         for (i, rule) in active.iter().enumerate() {

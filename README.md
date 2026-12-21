@@ -11,4 +11,4 @@ You clicked **Next** six times without reading. Read this bit, genius.
 From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
 
 - **`puakiller-l.exe`** works offline with bundled rules. [Source](puakiller-l.rs)
-- **`puakiller-o.exe`** fetches rules from GitHub and falls back to the bundled copy. [Source](puakiller-o.rs)
+- **`puakiller-o.exe`** v2.1.1+ checks signed rules each time you run it. If the check fails, it only reports detections. [Source](puakiller-o.rs)

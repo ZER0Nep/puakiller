@@ -27,7 +27,7 @@ fn request(started: Instant) -> Option<Vec<u8>> {
     // valid for the duration of their WinHTTP call. Use OS certificate checks.
     unsafe {
         let session = Handle::open(WinHttpOpen(
-            w!("PUA-Killer/2.1"),
+            w!("PUA-Killer/signed-v1"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             None,
             None,
@@ -43,7 +43,7 @@ fn request(started: Instant) -> Option<Vec<u8>> {
         let req = Handle::open(WinHttpOpenRequest(
             conn.0,
             w!("GET"),
-            w!("/ZER0Nep/puakiller/main/library/catalog.json"),
+            w!("/ZER0Nep/puakiller/main/library/signed.json"),
             None,
             None,
             null(),
@@ -84,7 +84,8 @@ fn request(started: Instant) -> Option<Vec<u8>> {
             if used == 0 {
                 break;
             }
-            if used as usize > buf.len() || bytes.len() + used as usize > crate::library::MAX_BYTES
+            if used as usize > buf.len()
+                || bytes.len() + used as usize > crate::catalog::MAX_ENVELOPE
             {
                 return None;
             }
@@ -123,10 +124,13 @@ pub fn begin() -> Update {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "online test against the production JSON feed"]
+    #[ignore = "online test against the production signed feed without scanning any files"]
     fn public_catalog_without_scanning() {
-        let (_, status) = crate::catalog::online(super::begin().finish());
+        let (_, _, status) = crate::catalog::online(super::begin().finish(), |seq, digest| {
+            seq > 0 && digest.len() == 64
+        });
         println!("{status}");
         assert!(status.starts_with("GitHub | live library"));
+        assert!(status.contains("Ed25519 verified"));
     }
 }

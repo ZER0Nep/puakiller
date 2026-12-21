@@ -1,5 +1,7 @@
 #[cfg(any(windows, test))]
 mod catalog;
+#[cfg(all(windows, feature = "online"))]
+mod checkpoint;
 #[cfg(windows)]
 mod cleanup;
 #[cfg(windows)]

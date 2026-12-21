@@ -9,6 +9,7 @@ Type=oneshot
 User=puakiller-builder
 SupplementaryGroups=docker puakiller-queue
 UMask=0077
+LoadCredential=catalog_ed25519:/etc/puakiller-builder/catalog_ed25519
 WorkingDirectory=/var/lib/puakiller-builder
 Environment=GH_NO_UPDATE_NOTIFIER=1
 Environment=GH_NO_EXTENSION_UPDATE_NOTIFIER=1

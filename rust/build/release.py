@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -19,6 +20,10 @@ def build():
     out.mkdir(parents=True, exist_ok=True)
     (out / "SHA256SUMS.txt").unlink(missing_ok=True)
     version = os.getenv("PUA_RELEASE") or tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+    key = Path("catalog-key.hex").read_bytes()
+    if not re.fullmatch(rb"[0-9a-f]{64}\r?\n", key):
+        sys.exit("Invalid catalog verification key encoding")
+    key = key.strip()
     data = cargo("run", "-q", "--bin", "catalog", capture=True)
     (out / "catalog.json").write_bytes(data)
     sums = []
@@ -32,8 +37,15 @@ def build():
         imports = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", app]).lower()
         if (b"winhttp.dll" in imports) != (mode=="o"):
             sys.exit(f"Unexpected WinHTTP dependency in {name}")
-        if ("/ZER0Nep/puakiller/main/library/catalog.json".encode("utf-16le") in blob) != (mode=="o"):
+        if "/ZER0Nep/puakiller/main/library/catalog.json".encode("utf-16le") in blob:
+            sys.exit(f"Unexpected unsigned update URL in {name}")
+        if ("/ZER0Nep/puakiller/main/library/signed.json".encode("utf-16le") in blob) != (mode=="o"):
             sys.exit(f"Unexpected update URL in {name}")
+        # Also require the signed-feed success marker and the pinned public
+        # key. The online tests above exercise real signature verification.
+        has_key = key in blob or bytes.fromhex(key.decode("ascii")) in blob
+        if has_key != (mode=="o") or (b"Ed25519 verified" in blob) != (mode=="o"):
+            sys.exit(f"Unexpected catalog verification metadata in {name}")
         if data not in blob or any(v.encode("utf-16le") not in blob for v in (name,version)):
             sys.exit(f"Embedded library or version mismatch for {name}")
         (out / name).write_bytes(blob)

@@ -20,22 +20,28 @@ class Watcher(unittest.TestCase):
             p=patch.object(w,name)
             self.addCleanup(p.stop)
             setattr(self,name,p.start())
+        sign = patch.object(w.signing, "prepare", return_value=(b"{}", b"signed", 2000000000))
+        self.prepare = sign.start()
+        self.addCleanup(sign.stop)
         self.snapshot.return_value=("base","old")
         self.build.return_value=self.root
         self.update_catalog.return_value="generated"
         (self.root/"catalog.json").write_text("{}")
-        w.tick(self.settings,"initialize")
+        w.save({"head":"base","entries":"old","next_patch":0,"signed_at":2000000000})
+        (self.root/"signed-state.json").write_text(json.dumps({"entries":"old"}))
         self.assertFalse(self.publish.called or self.build.called or self.api.called)
 
     def test_skip_metadata_then_release_once(self):
         self.snapshot.return_value=("metadata","old")
-        w.tick(self.settings,"watch")
+        with patch.object(w,"latest",lambda:"metadata"):
+            w.tick(self.settings,"watch")
         self.build.assert_not_called()
         self.snapshot.return_value=("main","new")
         w.tick(self.settings,"watch")
         self.publish.assert_called_once_with("generated","new","2.1.0",self.root)
         self.snapshot.return_value=("generated","new")
-        w.tick(self.settings,"watch")
+        with patch.object(w,"latest",lambda:"generated"):
+            w.tick(self.settings,"watch")
         self.publish.assert_called_once()
         self.snapshot.return_value=("main","next")
         w.tick(self.settings,"watch")
@@ -50,8 +56,22 @@ class Watcher(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             w.tick(self.settings,"watch")
         self.assertEqual(json.loads((self.root/"state.json").read_text())["entries"],"old")
+        (self.root/"state.json").unlink()
         with self.assertRaises(RuntimeError):
-            w.tick(self.settings,"initialize")
+            w.tick(self.settings,"watch")
+
+    def test_first_signed_upgrade_then_hourly_refresh(self):
+        w.save({"head":"main","entries":"old","release":"2.1.0","next_patch":1})
+        self.snapshot.return_value=("main","old")
+        w.tick(self.settings,"watch")
+        self.publish.assert_called_once_with("generated","old","2.1.1",self.root)
+        self.update_catalog.assert_called_with("main",b"{}",b"signed")
+        with patch.object(w,"latest",lambda:"generated"), patch.object(w.time,"time",return_value=2000000000+15*86400):
+            self.snapshot.return_value=("generated","old")
+            w.tick(self.settings,"watch")
+        self.build.assert_called_once()
+        self.publish.assert_called_once()
+        self.assertEqual(self.prepare.call_count,2)
 
     def test_bad_release_digest_and_incomplete_upload(self):
         good={"name":"example","digest":"sha256:abc","state":"uploaded"}
@@ -77,6 +97,14 @@ class SourcePins(unittest.TestCase):
                     w.snapshot(cfg)
 
 class Publication(unittest.TestCase):
+    def test_index_delay_and_direct_push(self):
+        path = "commits/" + "a"*40 + "/pulls?per_page=100&page=1"
+        with patch.object(w.time, "sleep"), patch.object(w, "run") as run:
+            run.side_effect = [b"[]", b"[1]", b"[]", b"[]", b"[]"]
+            self.assertEqual(w.api(path), [1])
+            self.assertEqual(w.api(path), [])
+            self.assertEqual(run.call_count, 5)
+
     def test_only_complete_drafts_become_public(self):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)
