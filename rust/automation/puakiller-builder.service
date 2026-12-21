@@ -6,19 +6,19 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-User=nep
-SupplementaryGroups=docker
+User=puakiller-builder
+SupplementaryGroups=docker puakiller-queue
 UMask=0077
 WorkingDirectory=/var/lib/puakiller-builder
 Environment=GH_NO_UPDATE_NOTIFIER=1
 Environment=GH_NO_EXTENSION_UPDATE_NOTIFIER=1
-Environment=HOME=/home/nep
+ExecStartPre=/usr/bin/rm -f /run/puakiller-queue/pending
 ExecStart=/usr/bin/python3 -I /opt/puakiller-builder/watch.py watch
 TimeoutStartSec=25min
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/puakiller-builder
+ReadWritePaths=/var/lib/puakiller-builder -/run/puakiller-queue
 PrivateDevices=yes
 NoNewPrivileges=yes
 ProtectKernelTunables=yes

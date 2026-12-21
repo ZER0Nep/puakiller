@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Devlab release watcher. Only the installed copy runs. Never check out a contributor branch."""
+"""Release watcher. Only the installed copy runs. Never check out a contributor branch."""
 import argparse
 import base64
 import hashlib

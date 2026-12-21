@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -26,6 +27,10 @@ pub struct Index<'a> {
 impl<'a> Index<'a> {
     pub fn new(active: &'a [Rule]) -> Self {
         Self::build(active, crate::catalog::approvals())
+    }
+    #[cfg(windows)]
+    pub fn rule_count(&self) -> usize {
+        self.active.len()
     }
     fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
@@ -137,26 +142,37 @@ fn binary(path: &Path) -> io::Result<Option<File>> {
     Ok(Some(f))
 }
 
+// A worker reuses only its read buffer, never a previous digest or file handle.
+// The cleanup phase still hashes the exclusively locked file independently.
+thread_local! {
+    static READ_BUFFER: RefCell<Vec<u8>> = RefCell::new(vec![0; 128 * 1024]);
+}
+
 pub fn file_digest(file: File) -> io::Result<String> {
+    digest_with_size(file).map(|(hash, _)| hash)
+}
+
+fn digest_with_size(file: File) -> io::Result<(String, u64)> {
     if file.metadata()?.len() > MAX_INSTALLER {
         return Err(io::Error::other("File is too large"));
     }
     let mut file = file.take(MAX_INSTALLER + 1);
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 128 * 1024];
     let mut total = 0;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
+    READ_BUFFER.with_borrow_mut(|buf| {
+        loop {
+            let n = file.read(buf)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > MAX_INSTALLER {
+                return Err(io::Error::other("File is too large"));
+            }
+            h.update(&buf[..n]);
         }
-        total += n as u64;
-        if total > MAX_INSTALLER {
-            return Err(io::Error::other("File is too large"));
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", h.finalize()))
+        Ok((format!("{:x}", h.finalize()), total))
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -169,17 +185,23 @@ enum Evidence {
 }
 #[derive(Clone, Debug)]
 pub struct Hit {
+    pub product_id: String,
     pub label: String,
     path: PathBuf,
     evidence: Evidence,
 }
 impl Hit {
-    pub fn installed(label: &str) -> Self {
+    pub fn registered(rule: &Rule) -> Self {
         Self {
-            label: label.to_owned(),
+            product_id: rule.id.clone(),
+            label: rule.label.clone(),
             path: PathBuf::new(),
             evidence: Evidence::Installed,
         }
+    }
+    #[cfg(test)]
+    pub fn installed(label: &str) -> Self {
+        Self::registered(rules().iter().find(|r| r.label == label).unwrap())
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -201,10 +223,116 @@ impl Hit {
     }
 }
 
+// Count candidates submitted for PE validation and bytes from successful
+// discovery hashes, excluding the independent pre-deletion recheck.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub files: usize,
+    pub bytes_hashed: u64,
+}
+
+type Inspection = io::Result<(Option<Hit>, u64)>;
+
+fn discover<T: Send>(
+    workers: usize,
+    batch_size: usize,
+    inspect: impl Fn(T) -> Inspection + Sync,
+    visit: impl FnOnce(&mut dyn FnMut(T)) -> (usize, usize),
+) -> (Vec<Hit>, usize, Stats) {
+    let mut hits = Vec::new();
+    let mut errors = 0;
+    let mut bytes_hashed = 0;
+    let (files, skipped) = crate::work::ordered(
+        workers,
+        batch_size,
+        inspect,
+        |result| match result {
+            Ok((hit, bytes)) => {
+                bytes_hashed += bytes;
+                hits.extend(hit);
+            }
+            Err(_) => errors += 1,
+        },
+        visit,
+    );
+    (
+        hits,
+        skipped + errors,
+        Stats {
+            files,
+            bytes_hashed,
+        },
+    )
+}
+
+struct AppFile<'a> {
+    rule: &'a Rule,
+    folder: &'a str,
+    path: PathBuf,
+    marker: bool,
+    file: Option<File>,
+}
+
+fn inspect_app(index: &Index<'_>, job: AppFile<'_>) -> Inspection {
+    let AppFile {
+        rule,
+        folder,
+        path,
+        marker,
+        file,
+    } = job;
+    let mut evidence = Evidence::Advisory;
+    let mut bytes = 0;
+    if let Some(file) = file {
+        let (hash, count) = digest_with_size(file)?;
+        bytes = count;
+        if rule.hashes.contains(&hash) && filename_matches(rule, &path) {
+            evidence = if index.approved(rule, &path, &hash, Some(folder)) {
+                Evidence::Leftover(hash)
+            } else {
+                Evidence::UnapprovedHash
+            };
+        }
+    }
+    let hit = (marker || !matches!(evidence, Evidence::Advisory)).then(|| Hit {
+        product_id: rule.id.clone(),
+        label: rule.label.clone(),
+        path,
+        evidence,
+    });
+    Ok((hit, bytes))
+}
+
+#[cfg(test)]
+pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
+    let (hits, skipped, _) = folders_with_stats(index, roots, 1);
+    (hits, skipped)
+}
+
+pub fn folders_with_stats(
+    index: &Index<'_>,
+    roots: &[PathBuf],
+    workers: usize,
+) -> (Vec<Hit>, usize, Stats) {
+    // At most eight open files per batch, one on the serial path. Admission
+    // stays in discovery order so scheduling cannot change the byte budget.
+    let batch_size = if workers <= 1 { 1 } else { workers.min(4) * 2 };
+    discover(
+        workers,
+        batch_size,
+        |job| inspect_app(index, job),
+        |submit| visit_folders(index, roots, submit),
+    )
+}
+
 // One level under a known app directory, plus the specific nested paths in the
 // rules. No recursive search or directory removal. A name match is advisory.
-pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
-    let mut hits = Vec::new();
+fn visit_folders<'a>(
+    index: &Index<'a>,
+    roots: &[PathBuf],
+    submit: &mut dyn FnMut(AppFile<'a>),
+) -> (usize, usize) {
+    let mut files = 0;
     let mut skipped = 0;
     let mut left = MAX_BATCH;
     let mut extras = MAX_EXES;
@@ -270,6 +398,7 @@ pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
                     if !seen.insert((r.label.as_str(), path.as_os_str().to_ascii_lowercase())) {
                         continue;
                     }
+                    files += 1;
                     let file = match binary(&path) {
                         Ok(Some(file)) => file,
                         Ok(None) => continue,
@@ -278,8 +407,9 @@ pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
                             continue;
                         }
                     };
-                    let mut evidence = Evidence::Advisory;
-                    if !r.hashes.is_empty() {
+                    let file = if r.hashes.is_empty() {
+                        None
+                    } else {
                         let Ok(meta) = file.metadata() else {
                             skipped += 1;
                             continue;
@@ -289,30 +419,20 @@ pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
                             continue;
                         }
                         left -= meta.len();
-                        let Ok(hash) = file_digest(file) else {
-                            skipped += 1;
-                            continue;
-                        };
-                        if r.hashes.contains(&hash) && filename_matches(r, &path) {
-                            evidence = if index.approved(r, &path, &hash, Some(folder)) {
-                                Evidence::Leftover(hash)
-                            } else {
-                                Evidence::UnapprovedHash
-                            };
-                        }
-                    }
-                    if marker || !matches!(evidence, Evidence::Advisory) {
-                        hits.push(Hit {
-                            label: r.label.clone(),
-                            path,
-                            evidence,
-                        });
-                    }
+                        Some(file)
+                    };
+                    submit(AppFile {
+                        rule: r,
+                        folder,
+                        path,
+                        marker,
+                        file,
+                    });
                 }
             }
         }
     }
-    (hits, skipped)
+    (files, skipped)
 }
 
 fn exe(path: &Path) -> bool {
@@ -320,13 +440,13 @@ fn exe(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
 }
 
-fn installer(index: &Index<'_>, path: &Path) -> io::Result<Option<Hit>> {
+fn installer(index: &Index<'_>, path: &Path) -> Inspection {
     let Some(file) = binary(path)? else {
-        return Ok(None);
+        return Ok((None, 0));
     };
-    let hash = file_digest(file)?;
+    let (hash, bytes) = digest_with_size(file)?;
     let Some(ids) = index.hashes.get(hash.as_str()) else {
-        return Ok(None);
+        return Ok((None, bytes));
     };
     let mut advisory = None;
     for &i in ids {
@@ -335,43 +455,52 @@ fn installer(index: &Index<'_>, path: &Path) -> io::Result<Option<Hit>> {
             continue;
         }
         if index.approved(rule, path, &hash, None) {
-            return Ok(Some(Hit {
+            let hit = Hit {
+                product_id: rule.id.clone(),
                 label: rule.label.clone(),
                 path: path.to_owned(),
                 evidence: Evidence::Installer(hash),
-            }));
+            };
+            return Ok((Some(hit), bytes));
         }
         advisory = Some(Hit {
+            product_id: rule.id.clone(),
             label: rule.label.clone(),
             path: path.to_owned(),
             evidence: Evidence::UnapprovedHash,
         });
     }
-    Ok(advisory)
+    Ok((advisory, bytes))
 }
 
+#[cfg(test)]
 pub fn installers(index: &Index<'_>, root: &Path, workers: usize) -> io::Result<(Vec<Hit>, usize)> {
+    let (hits, skipped, _) = installers_with_stats(index, root, workers)?;
+    Ok((hits, skipped))
+}
+
+pub fn installers_with_stats(
+    index: &Index<'_>,
+    root: &Path,
+    workers: usize,
+) -> io::Result<(Vec<Hit>, usize, Stats)> {
     if !ordinary(root) {
         return Err(io::Error::other("Downloads is unavailable or redirected."));
     }
-    let mut hits = Vec::new();
+    let entries = fs::read_dir(root)?;
+    Ok(discover(
+        workers,
+        128,
+        |path: PathBuf| installer(index, &path),
+        |submit| visit_downloads(entries, submit),
+    ))
+}
+
+fn visit_downloads(entries: fs::ReadDir, submit: &mut dyn FnMut(PathBuf)) -> (usize, usize) {
     let mut skipped = 0;
     let mut left = MAX_BATCH;
     let mut remaining = MAX_EXES;
-    let mut jobs = Vec::new();
-    let mut flush = |paths: &mut Vec<PathBuf>| {
-        let mut errors = 0;
-        for result in crate::work::map(paths, workers, |path| installer(index, path)) {
-            match result {
-                Ok(Some(item)) => hits.push(item),
-                Ok(None) => {}
-                Err(_) => errors += 1,
-            }
-        }
-        paths.clear();
-        errors
-    };
-    for entry in fs::read_dir(root)? {
+    for entry in entries {
         let Ok(entry) = entry else {
             skipped += 1;
             continue;
@@ -393,13 +522,9 @@ pub fn installers(index: &Index<'_>, root: &Path, workers: usize) -> io::Result<
         }
         left -= m.len();
         remaining -= 1;
-        jobs.push(path);
-        if jobs.len() == 128 {
-            skipped += flush(&mut jobs);
-        }
+        submit(path);
     }
-    skipped += flush(&mut jobs);
-    Ok((hits, skipped))
+    (MAX_EXES - remaining, skipped)
 }
 
 #[cfg(test)]
@@ -457,6 +582,7 @@ mod tests {
         ] {
             let r = all.registered(alias).unwrap();
             assert_eq!(r.label, label);
+            assert_eq!(Hit::registered(r).product_id, r.id);
             assert!(r.markers.is_empty());
             assert!(Hit::installed(&r.label).candidate().is_none());
         }
@@ -588,7 +714,9 @@ mod tests {
         assert!(installers(&retired, &root, 4).unwrap().0.is_empty());
         let index = Index::fixture(&pinned);
         let matches = |limit| {
-            let (hits, skipped) = installers(&index, &root, limit).unwrap();
+            let (hits, skipped, stats) = installers_with_stats(&index, &root, limit).unwrap();
+            assert_eq!(stats.files, 133);
+            assert_eq!(stats.bytes_hashed, 133 * pe.len() as u64);
             assert_eq!(skipped, 0);
             assert_eq!(hits.len(), 133);
             hits.into_iter()
@@ -598,6 +726,46 @@ mod tests {
         assert_eq!(matches(1), matches(4));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn ordered_discovery_counts_complete_hashes_and_deduplicates_markers() {
+        let root = fixture("app-batches");
+        let dir = root.join("OB");
+        fs::create_dir(&dir).unwrap();
+        let pe = fake_pe();
+        let mut rule = rules().into_iter().find(|r| r.id == "one-browser").unwrap();
+        rule.folders = vec!["OB".into()];
+        rule.markers = (0..17).map(|i| format!("item-{i}.exe")).collect();
+        rule.hashes = vec![format!("{:x}", Sha256::digest(&pe))];
+        for marker in &rule.markers {
+            fs::write(dir.join(marker), &pe).unwrap();
+        }
+        // These two EXEs reach PE validation. Only one reaches a complete hash.
+        fs::write(dir.join("invalid.exe"), [0; 68]).unwrap();
+        fs::write(dir.join("other.exe"), [pe.clone(), vec![1]].concat()).unwrap();
+        fs::write(dir.join("document.txt"), &pe).unwrap();
+        let index = Index::fixture(std::slice::from_ref(&rule));
+        let expected = Stats {
+            files: 19,
+            bytes_hashed: 17 * pe.len() as u64 + 69,
+        };
+        for workers in [1, 2, 4] {
+            let (hits, skipped, stats) =
+                folders_with_stats(&index, std::slice::from_ref(&root), workers);
+            assert_eq!(skipped, 0);
+            assert_eq!(stats, expected);
+            assert_eq!(hits.len(), rule.markers.len());
+            for (hit, name) in hits.iter().zip(&rule.markers) {
+                assert_eq!(hit.product_id, rule.id);
+                assert_eq!(hit.candidate().unwrap().0, dir.join(name));
+            }
+            let (hits, skipped, stats) = installers_with_stats(&index, &dir, workers).unwrap();
+            assert_eq!(skipped, 0);
+            assert_eq!(stats, expected);
+            assert_eq!(hits.len(), 17);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn oversized_files_are_skipped_before_hashing() {
         let root = fixture("size");
@@ -613,8 +781,13 @@ mod tests {
             .unwrap();
         let r = rules();
         let index = Index::new(&r);
-        assert_eq!(folders(&index, std::slice::from_ref(&root)).1, 1);
-        assert_eq!(installers(&index, &dir, 2).unwrap().1, 1);
+        let (_, skipped, stats) = folders_with_stats(&index, std::slice::from_ref(&root), 4);
+        assert_eq!(skipped, 1);
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.bytes_hashed, 0);
+        let (_, skipped, stats) = installers_with_stats(&index, &dir, 2).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(stats, Stats::default());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -646,6 +819,40 @@ mod tests {
                 "96 MiB | workers={workers} | elapsed_ms={}",
                 start.elapsed().as_millis()
             );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn small_file_discovery_benchmark() {
+        if std::env::var_os("PUA_BENCH").is_none() {
+            return;
+        }
+        let root = fixture("small-benchmark");
+        let dir = root.join("OB");
+        fs::create_dir(&dir).unwrap();
+        let mut bytes = fake_pe();
+        bytes.resize(16 * 1024, 17);
+        for i in 0..512 {
+            fs::write(dir.join(format!("case-{i}.exe")), &bytes).unwrap();
+        }
+        let rules = rules();
+        let index = Index::new(&rules);
+        for workers in [1, crate::work::limit(), crate::work::limit(), 1] {
+            for app in [true, false] {
+                let start = std::time::Instant::now();
+                let (hits, skipped, stats) = if app {
+                    folders_with_stats(&index, std::slice::from_ref(&root), workers)
+                } else {
+                    installers_with_stats(&index, &dir, workers).unwrap()
+                };
+                assert!(hits.is_empty() && skipped == 0);
+                assert_eq!(stats.files, 512);
+                assert_eq!(stats.bytes_hashed, 512 * bytes.len() as u64);
+                println!(
+                    "512 x 16 KiB | appdata={app} | workers={workers} | elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
+            }
         }
         fs::remove_dir_all(root).unwrap();
     }

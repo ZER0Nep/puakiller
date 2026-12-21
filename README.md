@@ -8,7 +8,7 @@ You clicked **Next** six times without reading. Read this bit, genius.
 
 **Cleanup starts on launch and permanently deletes confirmed PUA executables.** Name matches alone get logged.
 
-From v2.1.0, each [release](.github/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
+From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
 
 - **`puakiller-l.exe`** works offline with bundled rules. [Source](puakiller-l.rs)
 - **`puakiller-o.exe`** fetches rules from GitHub and falls back to the bundled copy. [Source](puakiller-o.rs)

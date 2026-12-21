@@ -1,0 +1,16 @@
+name = "puakiller-notify"
+main = "relay.mjs"
+compatibility_date = "2026-03-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "EVENTS"
+class_name = "Events"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Events"]

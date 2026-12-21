@@ -47,7 +47,7 @@ fn registrations(parent: &RegKey, index: &Index<'_>, results: &mut Vec<Hit>) -> 
             if let Some(r) = index.registered(&name)
                 && !results.iter().any(|h| h.label == r.label)
             {
-                results.push(Hit::installed(&r.label));
+                results.push(Hit::registered(r));
             }
         }
     }
@@ -122,7 +122,8 @@ fn scan_locations(
             report.skipped += 1;
         }
     }
-    let (matches, skips) = scan::folders(index, &safe);
+    let (matches, skips, stats) = scan::folders_with_stats(index, &safe, workers);
+    report.scan = stats;
     report.hits.extend(matches);
     if skips > 0 {
         report.notes.push(format!(
@@ -134,8 +135,10 @@ fn scan_locations(
         if std::fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
             report.notes.push(format!("ABSENT | {}", dir.display()));
         } else {
-            match scan::installers(index, &dir, workers) {
-                Ok((items, n)) => {
+            match scan::installers_with_stats(index, &dir, workers) {
+                Ok((items, n, stats)) => {
+                    report.scan.files += stats.files;
+                    report.scan.bytes_hashed += stats.bytes_hashed;
                     report.hits.extend(items);
                     if n > 0 {
                         report.notes.push(format!(
@@ -258,7 +261,7 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
     log.note(&format!(
         "PROFILES | scanned={scanned} | skipped={unavailable}"
     ))?;
-    log.finish(unavailable)
+    log.finish(index.rule_count(), scanned, unavailable)
 }
 enum CatalogSource {
     Embedded,
@@ -344,7 +347,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         workers,
     );
     log.process(&[report], workers)?;
-    log.finish(0)
+    log.finish(index.rule_count(), 1, 0)
 }
 
 #[cfg(test)]
@@ -438,12 +441,18 @@ mod tests {
             .unwrap()
             .path();
         let text = fs::read_to_string(file).unwrap();
+        let debug = format!(
+            "DEBUG | active_rules={} | profiles_scanned=3 | files_scanned=4 | bytes_hashed=273",
+            rules.len()
+        );
         for needle in [
             "Test-A",
             "Test-B",
             "Test-C",
             "DUPLICATE",
             "PROFILES | scanned=3 | skipped=1",
+            debug.as_str(),
+            "products_found=1 | products_with_removals=1",
             "DONE | removed=3 | review=0 | skipped=1 | failed=0",
         ] {
             assert!(text.contains(needle), "{needle}");

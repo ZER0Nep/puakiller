@@ -1,4 +1,4 @@
-//! Single data model shared by the build, validator and network client.
+//! Single data model shared by the build, validator and online updater.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

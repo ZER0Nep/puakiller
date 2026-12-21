@@ -1,0 +1,10 @@
+[Unit]
+Description=Recheck the release state after boot and hourly
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=1h
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

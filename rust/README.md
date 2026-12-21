@@ -9,6 +9,10 @@ Each run **permanently deletes** confirmed EXEs with [approved hashes](approved.
 | User or admin | Yours | `%LOCALAPPDATA%\PUA-Killer\Logs` |
 | LocalSystem | All registered local profiles, even signed out | `%ProgramData%\PUA-Killer\Logs` |
 
+Debug output is on by default. Launch without arguments. Both EXEs use an existing console or redirected output and write a local log. Logs may contain usernames in paths.
+
+`DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
+
 Only loaded registry hives are checked. Exit codes are `0` complete, `1` partial and `2` setup or logging failure.
 
 <details>

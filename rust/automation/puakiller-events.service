@@ -1,0 +1,32 @@
+[Unit]
+Description=Receive PUA Killer library change notifications
+Wants=network-online.target puakiller-builder.path
+After=network-online.target systemd-tmpfiles-setup.service puakiller-builder.path
+
+[Service]
+Type=simple
+DynamicUser=yes
+Group=puakiller-queue
+ReadWritePaths=/run/puakiller-queue
+UMask=0077
+EnvironmentFile=/etc/puakiller-builder/relay.conf
+LoadCredential=socket_token:/etc/puakiller-builder/socket_token
+ExecStart=/usr/bin/python3 -I -B -u /opt/puakiller-builder/listener.py
+Restart=on-failure
+RestartSec=5s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

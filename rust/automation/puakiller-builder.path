@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the PUA Killer builder when a library check is pending
+
+[Path]
+PathExists=/run/puakiller-queue/pending
+Unit=puakiller-builder.service
+
+[Install]
+WantedBy=multi-user.target
