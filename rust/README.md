@@ -1,27 +1,20 @@
 # Windows scanner
 
-The [offline entry point](../puakiller-l.rs) and [online entry point](../puakiller-o.rs) both use the [shared scanner](src/lib.rs). The default build has no update module. The `online` Cargo feature adds [WinHTTP fetching](src/update.rs) from [the generated GitHub catalog](https://raw.githubusercontent.com/ZER0Nep/puakiller/main/library/catalog.json). The client accepts a bounded JSON document, honors OS TLS checks, skips redirects and falls back to its embedded library on failure. It sends no scan results. The short SHA-256 printed in the log identifies the exact library used.
+No pop-up. You've clicked enough of those.
 
-## Running
+Each run **permanently deletes** confirmed EXEs with [approved hashes](approved.json). Name matches get logged. Check your console or the logs.
 
-Running an EXE starts a single scan immediately. **Confirmed executable files are permanently deleted.** The app requests no elevation. It writes to an existing console or redirected output without opening a new window. A name match or installation record alone is advisory. The scanner leaves documents, directories, services, DNS settings and application registrations alone.
-
-| Account | Scope | Logs |
+| Run as | Profiles scanned | Logs |
 | --- | --- | --- |
-| Standard user or administrator | Current profile and machine registrations | `%LOCALAPPDATA%\PUA-Killer\Logs` |
-| LocalSystem | Registered local user profiles, including signed-out users, plus machine registrations | `%ProgramData%\PUA-Killer\Logs` |
+| User or admin | Yours | `%LOCALAPPDATA%\PUA-Killer\Logs` |
+| LocalSystem | All registered local profiles, even signed out | `%ProgramData%\PUA-Killer\Logs` |
 
-Only already loaded registry hives are checked. The scanner skips redirected locations, junctions and links. Each location has a scan budget. A run uses up to four workers and two concurrent file removals. Check the log for REVIEW ONLY, PENDING, REMOVED, FAILED and SKIPPED. Logs contain local paths. Exit code 0 means the scan completed, 1 means partial results, and 2 means setup or logging failed.
+Only loaded registry hives are checked. Exit codes are `0` complete, `1` partial and `2` setup or logging failure.
 
-## Review and release
+<details>
+<summary>Build both EXEs on Linux with Docker</summary>
 
-- The [shared validator](src/library.rs) checks the source entries at build time and network entries at runtime. The [build script](build.rs) sorts records by ID. Both executables embed that exact JSON.
-- [approved.json](approved.json) is a separate, reviewed list. The [scanner](src/scan.rs) requires the product ID, label and full SHA-256 to agree across the approval, the embedded release and the active catalog. Product folders and filename constraints apply as well. A new community hash cannot authorize its own removal through a rebuild. The Windows cleanup routine verifies the file again on its exclusive handle.
-- Review engine and approval changes separately. The unattended builder checks the Rust directory and both root entry points against locally approved Git IDs. Changes require review before updating the relevant pins.
-
-## Reproduce both builds
-
-Run the following from the repository root on Linux with Docker. Set `PUA_RELEASE` to the version shown on the release, without a leading v.
+From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 
 ```sh
 docker build -t pua-builder:1.100.1 rust/build
@@ -31,6 +24,4 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --secur
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 
-The [packager](build/release.py) runs both test configurations and verifies the Windows resource metadata, library bytes and WinHTTP imports. The outputs in `rust/target/bundle` are unsigned. SHA-256 verifies that a download matches the published digest. It does not establish a trusted Windows publisher.
-
-For library work, run `cargo test --locked` from this directory. The command `cargo run --locked --quiet --bin catalog` writes the generated JSON to standard output. The release service updates the public file after validation.
+</details>

@@ -2,22 +2,16 @@
 
 A brainless executable for removing PUAs, made for the brainless masses who install them.
 
-[Download for Windows](https://pua.nep.red/) · [Add a PUA](library/README.md) · [Releases](https://github.com/ZER0Nep/puakiller/releases)
+[Download for Windows](https://pua.nep.red/) · [Releases](https://github.com/ZER0Nep/puakiller/releases) · [Add a PUA](library/README.md) · [Logs & builds](rust/README.md)
 
-| Windows x64 | How it gets its rules | Source |
-| --- | --- | --- |
-| **puakiller-l.exe** | Uses the library included in the download. Works offline. | [puakiller-l.rs](puakiller-l.rs) |
-| **puakiller-o.exe** | Fetches the latest library from GitHub. Falls back to the included copy if needed. | [puakiller-o.rs](puakiller-o.rs) |
+You clicked **Next** six times without reading. Read this bit, genius.
 
-The first pair will ship with the next library update. Both builds will be unsigned. Check the SHA-256 against the release’s `SHA256SUMS.txt`.
+**Cleanup starts on launch and permanently deletes confirmed PUA executables.** Name matches alone get logged.
 
-**Cleanup starts immediately.** Confirmed executable files are permanently deleted. A name match alone is logged for review.
+From v2.1.0, each [release](.github/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
 
-## Add a PUA
-
-Edit [one JSON file per product](library/entries/) and open a pull request. The [contribution guide](library/README.md) has a copyable example. Merged library changes trigger [automatic builds](.github/automation/README.md). Deletion requires a separate [hash approval](rust/approved.json).
-
-[Shared Rust logic, logs and build instructions](rust/README.md) · [Legacy PowerShell files](.github/legacy/)
+- **`puakiller-l.exe`** works offline with bundled rules. [Source](puakiller-l.rs)
+- **`puakiller-o.exe`** fetches rules from GitHub and falls back to the bundled copy. [Source](puakiller-o.rs)
 
 <details>
 <summary>Legacy script fetches</summary>
