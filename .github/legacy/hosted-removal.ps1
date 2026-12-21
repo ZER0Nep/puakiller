@@ -6,9 +6,7 @@ param(
     [switch]$NoElevate,
     [switch]$Harden,
     [switch]$SkipCertScan,
-    [switch]$NoStats,
-    [ValidatePattern('^[A-Za-z0-9._-]{1,128}$')]
-    [string]$StatId,
+    [switch]$NoStats, # Accepted for old callers. Reporting has been removed.
     [string]$LogPath
 )
 
@@ -28,8 +26,6 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
             if ($NoElevate) { $reArgs += '-NoElevate' }
             if ($Harden)    { $reArgs += '-Harden' }
             if ($SkipCertScan) { $reArgs += '-SkipCertScan' }
-            if ($NoStats)   { $reArgs += '-NoStats' }
-            if ($StatId)    { $reArgs += @('-StatId',"`"$StatId`"") }
             if ($LogPath)   { $reArgs += @('-LogPath',"`"$LogPath`"") }
             Start-Process -FilePath $ps64 -ArgumentList $reArgs -Wait
             return
@@ -38,9 +34,6 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 }
 
 $ScriptVersion = '1.9.4'
-$ScriptUrl     = 'https://script.nep.red'
-$StatsUrl      = 'https://script.nep.red/stat'
-$RunId         = if ($StatId) { $StatId } else { [guid]::NewGuid().ToString() }
 
 $DefaultLogFileName = 'PUAKILLER.log'
 if (-not $LogPath) {
@@ -137,35 +130,6 @@ function Start-PuaTranscript {
         } catch {}
     }
     return $null
-}
-
-function Send-Stat([string]$Phase) {
-    if ($NoStats -or -not $StatsUrl) { return }
-    try {
-        $payload = @{
-            v        = $ScriptVersion
-            runId    = $RunId
-            phase    = $Phase
-            action   = if ($DryRun) { 'preview' } else { 'remove' }
-            headless = [bool]$Headless
-            noelev   = [bool]$NoElevate
-            harden   = [bool]$Harden
-            certscan = [bool](-not $SkipCertScan)
-            admin    = (Test-Admin)
-            removed  = $script:Removed
-            errors   = $script:Errors
-            os       = [string][System.Environment]::OSVersion.Version
-            ps       = [string]$PSVersionTable.PSVersion
-        } | ConvertTo-Json -Compress
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
-        $req = [System.Net.HttpWebRequest]::Create($StatsUrl)
-        $req.Method = 'POST'
-        $req.ContentType = 'application/json'
-        $req.Timeout = 5000
-        $req.ContentLength = $bytes.Length
-        $rs = $req.GetRequestStream(); $rs.Write($bytes, 0, $bytes.Length); $rs.Close()
-        $resp = $req.GetResponse(); $resp.Close()
-    } catch {}
 }
 
 # ============================================================================
@@ -398,17 +362,10 @@ $BadSignerRx = '(?i)(' + (($BadSigners | ForEach-Object { [regex]::Escape($_) })
 if ($Run -and $RuntimeContext.ShouldElevate) {
     try {
         $modeArg = if ($Headless) { '-Headless' } else { '-Run' }
-        $extra   = @('-StatId',"`"$RunId`"")
+        $extra   = @()
         if ($Harden) { $extra += '-Harden' }
         if ($SkipCertScan) { $extra += '-SkipCertScan' }
-        if ($NoStats) { $extra += '-NoStats' }
         if ($LogPath) { $extra += @('-LogPath',"`"$LogPath`"") }
-        $hardStr = if ($Harden) { ' -Harden' } else { '' }
-        $skipCertStr = if ($SkipCertScan) { ' -SkipCertScan' } else { '' }
-        $noStatsStr = if ($NoStats) { ' -NoStats' } else { '' }
-        $logLiteral = if ($LogPath) { "'" + $LogPath.Replace("'", "''") + "'" } else { "''" }
-        $logStr = if ($LogPath) { " -LogPath $logLiteral" } else { '' }
-        $runIdLiteral = "'" + $RunId.Replace("'", "''") + "'"
         $launch  = $null
         if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue)) {
             $launch = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$PSCommandPath`"",$modeArg) + $extra
@@ -420,10 +377,8 @@ if ($Run -and $RuntimeContext.ShouldElevate) {
                 $selfTxt | Out-File -FilePath $selfPath -Encoding UTF8 -Force
                 $launch = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$selfPath`"",$modeArg) + $extra
             } else {
-                $boot = Join-Path $env:TEMP 'PUAKILLER-boot.ps1'
-                "& ([scriptblock]::Create((Invoke-RestMethod -Uri ('$ScriptUrl/?nocache=' + [guid]::NewGuid().ToString('N')) -Headers @{'Cache-Control'='no-cache, no-store'; Pragma='no-cache'} -TimeoutSec 30))) $modeArg -StatId $runIdLiteral$hardStr$skipCertStr$noStatsStr$logStr" |
-                    Out-File -FilePath $boot -Encoding UTF8 -Force
-                $launch = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$boot`"")
+                Write-Warning 'Cannot relaunch from a local copy. Save the script to disk and run it again.'
+                return
             }
         }
         $psExe = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe' } else { 'powershell.exe' }
@@ -444,8 +399,6 @@ if ($activeLogPath) {
     $LogPath = '(logging unavailable)'
     Write-Host "[!] Could not start a transcript at $requestedLogPath or a fallback path." -ForegroundColor Yellow
 }
-
-Send-Stat 'start'
 
 $mode = if ($DryRun) { 'DRY-RUN (no changes)' } else { 'LIVE REMOVAL' }
 $ctx  = $RuntimeContext.Label
@@ -1984,8 +1937,6 @@ if ($script:LoadedHives.Count -gt 0) {
         if (-not $unloaded) { Write-Host "    [info] temp hive stays mounted until session end (not an error): $h" -ForegroundColor DarkGray }
     }
 }
-
-Send-Stat 'done'
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan

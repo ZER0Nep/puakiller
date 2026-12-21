@@ -12,12 +12,3 @@ From v2.1.0, each [release](.github/automation/README.md) includes two unsigned 
 
 - **`puakiller-l.exe`** works offline with bundled rules. [Source](puakiller-l.rs)
 - **`puakiller-o.exe`** fetches rules from GitHub and falls back to the bundled copy. [Source](puakiller-o.rs)
-
-<details>
-<summary>Legacy script fetches</summary>
-
-<!-- stats:start -->
-[![Total fetches](https://img.shields.io/badge/total%20fetches-254-2ea44f)](https://script.nep.red/stat)
-<!-- stats:end -->
-
-</details>

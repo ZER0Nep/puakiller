@@ -7,7 +7,7 @@
   curated corpus. It NEVER executes the removal scripts and NEVER touches the registry,
   filesystem, processes or network. It deletes nothing. Safe to run anywhere, including CI.
 
-  It enforces three things:
+  It enforces four things:
 
     1. SAFETY (no false positives) - a corpus of real, legitimate software, user data,
        publishers and process names must NOT be matched/flagged by ANY rule. This is the
@@ -19,8 +19,8 @@
 
     3. PARITY - hosted-removal.ps1 and PUAKILLER-LOCAL.ps1 must define identical rules.
 
-    4. RELAUNCH CONTRACT - safety/privacy switches and a custom log path must survive
-       the 32-to-64-bit and Administrator relaunch paths.
+    4. LOCAL EXECUTION - retain safety switches and local logging on relaunch.
+       Neither script may call home or fetch a replacement script.
 
   Run locally:
       powershell -ExecutionPolicy Bypass -File tests\Test-PuaRules.ps1     (Windows PowerShell 5.1)
@@ -283,16 +283,14 @@ Write-Host "== RELAUNCH CONTRACT: options must survive architecture/elevation ha
 foreach ($scriptPath in @($Hosted, $Local)) {
     $leaf = Split-Path -Leaf $scriptPath
     $txt = Get-Content -LiteralPath $scriptPath -Raw
-    foreach ($flag in @('SkipCertScan','NoStats')) {
+    foreach ($flag in @('SkipCertScan','Harden')) {
         Check ($txt -match "(?m)if \(\`$$flag\).*\`$reArgs \+= '-$flag'") "$leaf does not forward -$flag to 64-bit PowerShell"
         Check ($txt -match "(?m)if \(\`$$flag\).*\`$extra \+= '-$flag'")  "$leaf does not forward -$flag during elevation"
     }
     Check ($txt -match "(?m)if \(\`$LogPath\).*\`$reArgs \+= @\('-LogPath'") "$leaf does not forward -LogPath to 64-bit PowerShell"
     Check ($txt -match "(?m)if \(\`$LogPath\).*\`$extra \+= @\('-LogPath'")  "$leaf does not forward -LogPath during elevation"
-    Check ($txt -match '\$skipCertStr\$noStatsStr\$logStr') "$leaf download fallback does not forward safety/privacy/log options"
-    Check ($txt -match "\?nocache=' \+ \[guid\]::NewGuid\(\)\.ToString\('N'\)") "$leaf elevation fallback does not use a unique cache-busting URL"
-    Check ($txt -match "'Cache-Control'='no-cache, no-store'") "$leaf elevation fallback does not disable HTTP caching"
-    Check ($txt -match "Pragma='no-cache'") "$leaf elevation fallback does not disable legacy proxy caching"
+    Check ($txt -notmatch '\b(?:Invoke-RestMethod|Invoke-WebRequest|Start-BitsTransfer|HttpWebRequest|WebRequest|WebClient|HttpClient|WinHttpRequest)\b') "$leaf must run without web requests"
+    Check ($txt -notmatch 'script\.nep\.red|\$RunId\b|\$StatId\b|Send-Stat\b') "$leaf must not report runs or assign tracking IDs"
 }
 
 Write-Host "== DEFAULT MODE: no-argument execution must remove without prompting ==" -ForegroundColor Cyan

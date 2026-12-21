@@ -140,7 +140,7 @@ try {
         $parseErrors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot $sourceName), [ref]$null, [ref]$parseErrors)
         Check (-not $parseErrors.Count) "$sourceName must parse"
-        # Load only these functions; no top-level cleanup, relaunch or telemetry.
+        # Load only these functions; no top-level cleanup or relaunch.
         foreach ($name in @('Invoke-Action','Test-PuaFileHash','Test-PuaAliasDir','Invoke-PuaSweep')) {
             $definition = $ast.Find({ param($node)
                 $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
