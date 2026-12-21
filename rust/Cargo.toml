@@ -4,6 +4,15 @@ version = "2.1.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "puakiller-l"
+path = "../puakiller-l.rs"
+
+[[bin]]
+name = "puakiller-o"
+path = "../puakiller-o.rs"
+required-features = ["online"]
+
 [features]
 default = []
 online = ["windows/Win32_Networking_WinHttp"]

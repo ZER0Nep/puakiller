@@ -260,14 +260,23 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
     ))?;
     log.finish(unavailable)
 }
-pub fn run() -> io::Result<u8> {
+enum CatalogSource {
+    Embedded,
+    #[cfg(feature = "online")]
+    GitHub(crate::update::Update),
+}
+
+pub fn run(edition: crate::Edition) -> io::Result<u8> {
     if std::env::args_os().len() != 1 {
         return Err(io::Error::other(
             "No arguments supported. Launch the EXE directly.",
         ));
     }
-    #[cfg(feature = "online")]
-    let update = crate::update::begin();
+    let catalog_for_run = match edition {
+        crate::Edition::Offline => CatalogSource::Embedded,
+        #[cfg(feature = "online")]
+        crate::Edition::Online => CatalogSource::GitHub(crate::update::begin()),
+    };
     let system = session::system()?;
     let base = known(if system {
         &FOLDERID_ProgramData
@@ -292,10 +301,11 @@ pub fn run() -> io::Result<u8> {
     } else {
         None
     };
-    #[cfg(feature = "online")]
-    let (catalog, status) = crate::catalog::online(update.finish());
-    #[cfg(not(feature = "online"))]
-    let (catalog, status) = crate::catalog::local();
+    let (catalog, status) = match catalog_for_run {
+        CatalogSource::Embedded => crate::catalog::local(),
+        #[cfg(feature = "online")]
+        CatalogSource::GitHub(request) => crate::catalog::online(request.finish()),
+    };
     log.note(&status)?;
     let index = Index::new(&catalog.entries);
     let mut report = Report::default();

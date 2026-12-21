@@ -9,6 +9,9 @@ jobs:
   test:
     name: PUA rules + safety
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .github/legacy
     steps:
       - uses: actions/checkout@v7
 

@@ -61,6 +61,21 @@ class Watcher(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 w.verify_assets({"assets":assets},want)
 
+class SourcePins(unittest.TestCase):
+    def test_both_entry_points_require_approval(self):
+        head = "1" * 40
+        ids = {"FETCH_HEAD":head, head+":rust":"2"*40, head+":library/entries":"3"*40,
+               head+":puakiller-l.rs":"4"*40, head+":puakiller-o.rs":"5"*40}
+        def git(command, *args):
+            if command=="rev-parse":
+                return ids[args[0]].encode("ascii")
+        cfg = {"rust":ids[head+":rust"], "sources":{s:ids[head+":"+s] for s in w.BIN_SOURCES}}
+        with patch.object(w,"git",git),patch.object(w,"run"):
+            self.assertEqual(w.snapshot(cfg), (head, ids[head+":library/entries"]))
+            for name in ("rust", *w.BIN_SOURCES):
+                with self.subTest(name=name), patch.dict(ids, {head+":"+name:"9"*40}), self.assertRaises(RuntimeError):
+                    w.snapshot(cfg)
+
 class Publication(unittest.TestCase):
     def test_only_complete_drafts_become_public(self):
         with tempfile.TemporaryDirectory() as tmp:

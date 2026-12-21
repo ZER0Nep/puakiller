@@ -70,20 +70,25 @@ fn main() {
             .replace("build/app.manifest", manifest.to_str().unwrap()),
     )
     .unwrap();
-    let obj = out.join("app.o");
-    let mut cmd = Command::new("x86_64-w64-mingw32-windres");
-    if env::var_os("CARGO_FEATURE_ONLINE").is_some() {
-        cmd.arg("-DONLINE");
+    for bin in ["puakiller-l", "puakiller-o"] {
+        let obj = out.join(format!("{bin}.o"));
+        let mut cmd = Command::new("x86_64-w64-mingw32-windres");
+        if bin == "puakiller-o" {
+            if env::var_os("CARGO_FEATURE_ONLINE").is_none() {
+                continue;
+            }
+            cmd.arg("-DONLINE");
+        }
+        assert!(
+            cmd.arg("-i")
+                .arg(&rc)
+                .args(["-O", "coff", "-o"])
+                .arg(&obj)
+                .status()
+                .unwrap()
+                .success()
+        );
+        println!("cargo:rustc-link-arg-bin={bin}={}", obj.display());
     }
-    assert!(
-        cmd.arg("-i")
-            .arg(rc)
-            .args(["-O", "coff", "-o"])
-            .arg(&obj)
-            .status()
-            .unwrap()
-            .success()
-    );
-    println!("cargo:rustc-link-arg={}", obj.display());
     println!("cargo:rustc-link-arg=-Wl,--no-insert-timestamp");
 }

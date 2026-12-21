@@ -15,6 +15,7 @@ REPO = "ZER0Nep/puakiller"
 REMOTE = f"https://github.com/{REPO}.git"
 STATE = Path("/var/lib/puakiller-builder")
 CONFIG = Path("/opt/puakiller-builder/config.json")
+BIN_SOURCES = ("puakiller-l.rs", "puakiller-o.rs")
 ASSETS = ("puakiller-l.exe", "puakiller-o.exe", "SHA256SUMS.txt")
 ENTRY = re.compile(r"library/entries/[a-z0-9]+(?:-[a-z0-9]+)*\.json")
 CATALOG = "library/catalog.json"
@@ -51,13 +52,16 @@ def snapshot(config):
     head = oid(git("rev-parse","FETCH_HEAD"))
     rust = oid(git("rev-parse", head+":rust"))
     require(rust == config["rust"], "Rust source changed. Review it before updating the installed tree pin.")
+    for source in BIN_SOURCES:
+        blob = oid(git("rev-parse", head+":"+source))
+        require(blob == config["sources"][source], f"Review the changed {source} before updating its pin.")
     entries = oid(git("rev-parse", head+":library/entries"))
     return head, entries
 
 def materialize(work, head):
     # Raw blob reads only. Never run checkout filters, submodules, links or downloaded automation.
     total = count = 0
-    for row in git("ls-tree", "-rlz", head, "rust", "library/entries").split(b"\0"):
+    for row in git("ls-tree", "-rlz", head, "rust", "library/entries", *BIN_SOURCES).split(b"\0"):
         if not row:
             continue
         meta, raw = row.split(b"\t",1)
@@ -70,7 +74,8 @@ def materialize(work, head):
             total += int(size)
             require(count<=512 and total<=1024*1024,"oversized library")
         else:
-            require(name.startswith("rust/") and ".." not in name.split("/"),"unexpected source path")
+            require(name in BIN_SOURCES or (name.startswith("rust/") and ".." not in name.split("/")),
+                    "unexpected source path")
         path = work/name
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(git("cat-file", "blob", oid(sha)))

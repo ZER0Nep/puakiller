@@ -1,4 +1,4 @@
-/rust/target/
+/target/
 /.cargo-cache/
 __pycache__/
 *.pyc

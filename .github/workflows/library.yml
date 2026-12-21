@@ -1,10 +1,10 @@
 name: Check PUA library
 on:
   pull_request:
-    paths: ['library/**', 'rust/**', 'automation/**', '.github/workflows/library.yml']
+    paths: ['library/**', 'rust/**', 'puakiller-*.rs', '.github/automation/**', '.github/workflows/library.yml']
   push:
     branches: [main]
-    paths: ['library/entries/**', 'rust/**', 'automation/**', '.github/workflows/library.yml']
+    paths: ['library/entries/**', 'rust/**', 'puakiller-*.rs', '.github/automation/**', '.github/workflows/library.yml']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: python3 -B automation/test_watch.py
+      - run: python3 -B .github/automation/test_watch.py
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 12

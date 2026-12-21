@@ -23,10 +23,11 @@ def build():
     (out / "catalog.json").write_bytes(data)
     sums = []
     for mode, flags in [("l", []), ("o", ["--features", "online"])]:
-        cargo("test", "--bin", "pua-killer", *flags)
-        cargo("build", "--release", "--target", TARGET, "--bin", "pua-killer", *flags)
-        app = Path("target") / TARGET / "release" / "pua-killer.exe"
-        name = f"puakiller-{mode}.exe"
+        binary = f"puakiller-{mode}"
+        cargo("test", "--lib", "--bin", binary, *flags)
+        cargo("build", "--release", "--target", TARGET, "--bin", binary, *flags)
+        name = f"{binary}.exe"
+        app = Path("target") / TARGET / "release" / name
         blob = app.read_bytes()
         imports = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", app]).lower()
         if (b"winhttp.dll" in imports) != (mode=="o"):

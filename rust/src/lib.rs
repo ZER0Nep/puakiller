@@ -1,5 +1,3 @@
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-
 #[cfg(any(windows, test))]
 mod catalog;
 #[cfg(windows)]
@@ -17,11 +15,18 @@ mod update;
 #[cfg(any(windows, test))]
 mod work;
 
+/// Only the online binary opts in to fetching rules from GitHub.
+pub enum Edition {
+    Offline,
+    #[cfg(feature = "online")]
+    Online,
+}
+
 #[cfg(windows)]
-fn main() -> std::process::ExitCode {
+pub fn run(edition: Edition) -> std::process::ExitCode {
     // One foreground invocation, no terminal, options, or interactive UI.
     session::connect_output();
-    match desktop::run() {
+    match desktop::run(edition) {
         Ok(code) => std::process::ExitCode::from(code),
         Err(e) => {
             session::emit(&format!("ERROR | PUA Killer | {e} | exit=2"));
@@ -31,6 +36,7 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(not(windows))]
-fn main() {
-    eprintln!("Build for x86_64-pc-windows-gnu. See README.md.");
+pub fn run(_: Edition) -> std::process::ExitCode {
+    eprintln!("Build for x86_64-pc-windows-gnu. See rust/README.md.");
+    std::process::ExitCode::FAILURE
 }

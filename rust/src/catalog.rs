@@ -33,7 +33,6 @@ fn status(name: &str, lib: &Library, bytes: &[u8]) -> String {
         &digest[..12]
     )
 }
-#[cfg(any(not(feature = "online"), test))]
 pub fn local() -> (Library, String) {
     let lib = embedded();
     let msg = status("Offline | embedded library", &lib, BUILTIN);

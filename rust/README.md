@@ -1,6 +1,6 @@
 # Windows scanner
 
-The offline and online editions share the same scanner. The default build has no update module. The `online` Cargo feature adds [WinHTTP fetching](src/update.rs) from [the generated GitHub catalog](https://raw.githubusercontent.com/ZER0Nep/puakiller/main/library/catalog.json). The client accepts a bounded JSON document, honors OS TLS checks, skips redirects and falls back to its embedded library on failure. It sends no scan results. The short SHA-256 printed in the log identifies the exact library used.
+The [offline entry point](../puakiller-l.rs) and [online entry point](../puakiller-o.rs) both use the [shared scanner](src/lib.rs). The default build has no update module. The `online` Cargo feature adds [WinHTTP fetching](src/update.rs) from [the generated GitHub catalog](https://raw.githubusercontent.com/ZER0Nep/puakiller/main/library/catalog.json). The client accepts a bounded JSON document, honors OS TLS checks, skips redirects and falls back to its embedded library on failure. It sends no scan results. The short SHA-256 printed in the log identifies the exact library used.
 
 ## Running
 
@@ -17,7 +17,7 @@ Only already loaded registry hives are checked. The scanner skips redirected loc
 
 - The [shared validator](src/library.rs) checks the source entries at build time and network entries at runtime. The [build script](build.rs) sorts records by ID. Both executables embed that exact JSON.
 - [approved.json](approved.json) is a separate, reviewed list. The [scanner](src/scan.rs) requires the product ID, label and full SHA-256 to agree across the approval, the embedded release and the active catalog. Product folders and filename constraints apply as well. A new community hash cannot authorize its own removal through a rebuild. The Windows cleanup routine verifies the file again on its exclusive handle.
-- Review engine and approval changes separately. The unattended builder checks the entire Rust tree against a locally approved Git tree ID. A changed tree requires review before reinstalling the pin.
+- Review engine and approval changes separately. The unattended builder checks the Rust directory and both root entry points against locally approved Git IDs. Changes require review before updating the relevant pins.
 
 ## Reproduce both builds
 
@@ -25,9 +25,9 @@ Run the following from the repository root on Linux with Docker. Set `PUA_RELEAS
 
 ```sh
 docker build -t pua-builder:1.100.1 rust/build
-mkdir -p .cargo-cache rust/target
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -w /work/rust -e PUA_RELEASE=2.1.0 pua-builder:1.100.1 python3 build/release.py
+mkdir -p rust/.cargo-cache rust/target
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.0 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 
