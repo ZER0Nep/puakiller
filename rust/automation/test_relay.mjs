@@ -18,7 +18,7 @@ function setup() {
   const relay = new Events({storage:{sql},getWebSockets:()=>[ws]});
   const env = {WEBHOOK_SECRET:randomUUID(), SOCKET_TOKEN:randomUUID(),
     EVENTS:{idFromName:()=>1,get:()=>({fetch:(url,opts)=>relay.fetch(new Request(url,opts))})}};
-  const push = {repository:{id:1265912267,full_name:"ZER0Nep/puakiller"},
+  const push = {repository:{id:1265912267,full_name:"TOTH-INC/puakiller"},
     ref:"refs/heads/main",after:"a".repeat(40)};
   const send = async (data,options={})=>{
     const body = JSON.stringify(data);
@@ -36,6 +36,7 @@ test("wrong signatures, repositories, deleted refs and other branches never wake
   assert.equal(await send(push,{"X-Hub-Signature-256":""}),401);
   assert.equal(await send(push,{"X-Hub-Signature-256":"sha256="+"f".repeat(64)}),401);
   assert.equal(await send({...push,repository:{...push.repository,id:1}}),403);
+  assert.equal(await send({...push,repository:{...push.repository,full_name:"wrong/puakiller"}}),403);
   assert.equal(await send({...push,ref:"refs/heads/test"}),204);
   assert.equal(await send({...push,deleted:true}),204);
   assert.equal(await send(push,{"Content-Length":"9000000"}),413);

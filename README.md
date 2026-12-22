@@ -2,7 +2,7 @@
 
 A brainless executable for removing PUAs, made for the brainless masses who install them.
 
-[Download for Windows](https://pua.nep.red/) · [Releases](https://github.com/ZER0Nep/puakiller/releases) · [Add a PUA](library/README.md) · [Logs & builds](rust/README.md)
+[Download for Windows](https://pua.nep.red/) · [Releases](https://github.com/TOTH-INC/puakiller/releases) · [Add a PUA](library/README.md) · [Logs & builds](rust/README.md)
 
 You clicked **Next** six times without reading. Read this bit, genius.
 

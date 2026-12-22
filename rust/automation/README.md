@@ -6,7 +6,7 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 1. Test both Windows builds. Sign the validated [catalog](../../library/catalog.json) and approved subset together.
 2. Upload `puakiller-l.exe`, `puakiller-o.exe` and `SHA256SUMS.txt` to a draft.
-3. Verify all three digests and publish to [Releases](https://github.com/ZER0Nep/puakiller/releases). [pua.nep.red](https://pua.nep.red/) picks up the pair.
+3. Verify all three digests and publish to [Releases](https://github.com/TOTH-INC/puakiller/releases). [pua.nep.red](https://pua.nep.red/) picks up the pair.
 
 **Online approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
 

@@ -11,7 +11,7 @@ OWNER = 42
 
 class Reviews(unittest.TestCase):
     def setUp(self):
-        self.repo = {"id": 1265912267, "full_name": "ZER0Nep/puakiller"}
+        self.repo = {"id": 1265912267, "full_name": "TOTH-INC/puakiller"}
         self.pr = {
             "number": 7, "state": "closed", "merged": True, "merge_commit_sha": HEAD,
             "base": {"ref": "main", "repo": self.repo}, "head": {"sha": TIP, "repo": None},

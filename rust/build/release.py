@@ -37,9 +37,9 @@ def build():
         imports = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", app]).lower()
         if (b"winhttp.dll" in imports) != (mode=="o"):
             sys.exit(f"Unexpected WinHTTP dependency in {name}")
-        if "/ZER0Nep/puakiller/main/library/catalog.json".encode("utf-16le") in blob:
+        if "/TOTH-INC/puakiller/main/library/catalog.json".encode("utf-16le") in blob:
             sys.exit(f"Unexpected unsigned update URL in {name}")
-        if ("/ZER0Nep/puakiller/main/library/signed.json".encode("utf-16le") in blob) != (mode=="o"):
+        if ("/TOTH-INC/puakiller/main/library/signed.json".encode("utf-16le") in blob) != (mode=="o"):
             sys.exit(f"Unexpected update URL in {name}")
         # Also require the signed-feed success marker and the pinned public
         # key. The online tests above exercise real signature verification.

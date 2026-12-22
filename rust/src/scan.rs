@@ -5,10 +5,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-const MAX_INSTALLER: u64 = 256 << 20;
-const MAX_BATCH: u64 = 2 << 30;
-const MAX_EXES: usize = 4096;
-
 pub use crate::library::Rule;
 
 #[cfg(test)]
@@ -22,7 +18,7 @@ pub struct Index<'a> {
     active: &'a [Rule],
     reviewed: Vec<Rule>,
     names: HashMap<String, usize>,
-    hashes: HashMap<&'a str, Vec<usize>>,
+    hashes: HashMap<Hash, Vec<usize>>,
 }
 impl<'a> Index<'a> {
     pub fn new(active: &'a [Rule]) -> Self {
@@ -34,13 +30,13 @@ impl<'a> Index<'a> {
     }
     pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
-        let mut hashes = HashMap::<&str, Vec<usize>>::new();
+        let mut hashes = HashMap::<Hash, Vec<usize>>::new();
         for (i, rule) in active.iter().enumerate() {
             for name in &rule.names {
                 names.entry(name.to_ascii_lowercase()).or_insert(i);
             }
             for hash in &rule.hashes {
-                hashes.entry(hash).or_default().push(i);
+                hashes.entry(parse_hash(hash)).or_default().push(i);
             }
         }
         Self {
@@ -77,101 +73,185 @@ fn filename_matches(rule: &Rule, path: &Path) -> bool {
 }
 
 pub fn ordinary(path: &Path) -> bool {
+    check_path(path).is_ok()
+}
+
+pub fn check_path(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return false;
+        return Err(io::Error::other(
+            "expected an absolute path without parent traversal",
+        ));
     }
     #[cfg(windows)]
     if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
     {
-        return false;
+        return Err(io::Error::other("not a local drive path"));
     }
-    // Never pass through a junction, symlink or cloud placeholder.
     for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        let Ok(m) = fs::symlink_metadata(p) else {
-            return false;
-        };
-        if m.is_symlink() {
-            return false;
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if m.file_attributes() & (0x400 | 0x1000) != 0 {
-                return false;
-            }
+        let m = fs::symlink_metadata(p)?;
+        if let Some(reason) = redirect(&m) {
+            return Err(io::Error::other(format!("{reason} at {}", p.display())));
         }
     }
-    true
+    Ok(())
 }
 
-// Use one handle for discovery. The action phase will independently verify the
-// exact object again under a write/delete exclusion lock.
-fn binary(path: &Path) -> io::Result<Option<File>> {
-    if !ordinary(path) {
-        return Err(io::Error::other("Unavailable or redirected executable"));
+fn redirect(m: &fs::Metadata) -> Option<&'static str> {
+    if m.is_symlink() {
+        return Some("symbolic link");
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let a = m.file_attributes();
+        if a & 0x1000 != 0 {
+            return Some("offline placeholder");
+        }
+        if a & 0x400 != 0 {
+            return Some("reparse point or junction");
+        }
+    }
+    None
+}
+
+// Compare the opened object with the requested path before reading any bytes.
+// A junction swap between discovery and open must not redirect a SYSTEM scan.
+#[cfg(windows)]
+fn verify_location(f: &File, path: &Path) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW},
+    };
+    thread_local! { static RESOLVED: RefCell<Vec<u16>> = RefCell::new(vec![0u16;32768]); }
+    RESOLVED.with_borrow_mut(|buf| {
+        let len = unsafe {
+            GetFinalPathNameByHandleW(HANDLE(f.as_raw_handle()), buf, FILE_NAME_NORMALIZED)
+        } as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len >= buf.len() {
+            return Err(io::Error::other("resolved path too long"));
+        }
+        let actual = String::from_utf16(&buf[..len]).map_err(io::Error::other)?;
+        if !actual.strip_prefix(r"\\?\").is_some_and(|p| {
+            path.as_os_str()
+                .eq_ignore_ascii_case(std::ffi::OsStr::new(p))
+        }) {
+            return Err(io::Error::other("opened path differs from requested path"));
+        }
+        Ok(())
+    })
+}
+
+type Hash = [u8; 32];
+thread_local! {
+    static READ_BUFFER: RefCell<Vec<u8>> = RefCell::new(vec![0; 256 * 1024]);
+}
+
+// Read at most the initial length. Reject truncation and growth, even if a
+// writer keeps appending. The removal phase always opens and hashes afresh.
+fn hash_rest(f: &mut File, size: u64, buf: &mut [u8], prefix: usize) -> io::Result<Hash> {
+    let mut sha = Sha256::new();
+    sha.update(&buf[..prefix]);
+    let mut left = size - prefix as u64;
+    while left > 0 {
+        let n = left.min(buf.len() as u64) as usize;
+        f.read_exact(&mut buf[..n])?;
+        sha.update(&buf[..n]);
+        left -= n as u64;
+    }
+    if f.metadata()?.len() != size {
+        return Err(io::Error::other("file length changed while hashing"));
+    }
+    Ok(sha.finalize().into())
+}
+
+pub fn file_digest(mut file: File) -> io::Result<String> {
+    let size = file.metadata()?.len();
+    READ_BUFFER.with_borrow_mut(|buf| hash_rest(&mut file, size, buf, 0).map(hex_digest))
+}
+
+fn hex_digest(hash: Hash) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for b in hash {
+        write!(out, "{b:02x}").unwrap();
+    }
+    out
+}
+
+fn parse_hash(s: &str) -> Hash {
+    let mut hash = [0; 32];
+    for (i, b) in hash.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).expect("validated SHA-256");
+    }
+    hash
+}
+
+fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
+    #[cfg(not(windows))]
+    check_path(path)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
+        };
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_SEQUENTIAL_SCAN.0);
     }
     let mut f = options.open(path)?;
-    let m = f.metadata()?;
-    if !m.is_file() || m.is_symlink() || m.len() < 68 {
-        return Ok(None);
+    let meta = f.metadata()?;
+    if let Some(reason) = redirect(&meta) {
+        return Err(io::Error::other(reason));
     }
-    let mut dos = [0; 64];
-    f.read_exact(&mut dos)?;
-    if &dos[..2] != b"MZ" {
-        return Ok(None);
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
     }
-    let off = u32::from_le_bytes(dos[60..64].try_into().unwrap()) as u64;
-    if off < 64 || off + 4 > m.len() {
-        return Ok(None);
+    #[cfg(windows)]
+    verify_location(&f, path)?;
+    let size = meta.len();
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a Windows PE executable");
+    if size < 68 {
+        return Err(invalid());
     }
-    let mut sig = [0; 4];
-    f.seek(SeekFrom::Start(off))?;
-    f.read_exact(&mut sig)?;
-    if &sig != b"PE\0\0" {
-        return Ok(None);
-    }
-    f.rewind()?;
-    Ok(Some(f))
-}
-
-// A worker reuses only its read buffer, never a previous digest or file handle.
-// The cleanup phase still hashes the exclusively locked file independently.
-thread_local! {
-    static READ_BUFFER: RefCell<Vec<u8>> = RefCell::new(vec![0; 128 * 1024]);
-}
-
-pub fn file_digest(file: File) -> io::Result<String> {
-    digest_with_size(file).map(|(hash, _)| hash)
-}
-
-fn digest_with_size(file: File) -> io::Result<(String, u64)> {
-    if file.metadata()?.len() > MAX_INSTALLER {
-        return Err(io::Error::other("File is too large"));
-    }
-    let mut file = file.take(MAX_INSTALLER + 1);
-    let mut h = Sha256::new();
-    let mut total = 0;
     READ_BUFFER.with_borrow_mut(|buf| {
-        loop {
-            let n = file.read(buf)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > MAX_INSTALLER {
-                return Err(io::Error::other("File is too large"));
-            }
-            h.update(&buf[..n]);
+        // Most PE signatures are inside this prefix. Feed those exact bytes
+        // to SHA-256 instead of seeking back and reading the header again.
+        let mut prefix = if need_hash {
+            size.min(buf.len() as u64) as usize
+        } else {
+            size.min(4096) as usize
+        };
+        f.read_exact(&mut buf[..prefix])?;
+        if &buf[..2] != b"MZ" {
+            return Err(invalid());
         }
-        Ok((format!("{:x}", h.finalize()), total))
+        let at = u32::from_le_bytes(buf[60..64].try_into().unwrap()) as u64;
+        if at < 64 || at + 4 > size {
+            return Err(invalid());
+        }
+        if at + 4 <= prefix as u64 {
+            if &buf[at as usize..at as usize + 4] != b"PE\0\0" {
+                return Err(invalid());
+            }
+        } else {
+            f.seek(SeekFrom::Start(at))?;
+            let mut sig = [0u8; 4];
+            f.read_exact(&mut sig)?;
+            if &sig != b"PE\0\0" {
+                return Err(invalid());
+            }
+            f.rewind()?;
+            prefix = 0;
+        }
+        if !need_hash {
+            return Ok(None);
+        }
+        Ok(Some((hash_rest(&mut f, size, buf, prefix)?, size)))
     })
 }
 
@@ -212,7 +292,7 @@ impl Hit {
             Evidence::Advisory => "App path only, review required",
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
-            Evidence::Installer(_) => "Downloads executable matched SHA-256",
+            Evidence::Installer(_) => "Installer executable matched SHA-256",
         }
     }
     pub fn candidate(&self) -> Option<(&Path, &str)> {
@@ -231,114 +311,106 @@ pub struct Stats {
     pub bytes_hashed: u64,
 }
 
-type Inspection = io::Result<(Option<Hit>, u64)>;
+struct Job<'a> {
+    path: PathBuf,
+    app: Option<(&'a Rule, &'a str, bool)>,
+}
 
-fn discover<T: Send>(
-    workers: usize,
-    batch_size: usize,
-    inspect: impl Fn(T) -> Inspection + Sync,
-    visit: impl FnOnce(&mut dyn FnMut(T)) -> (usize, usize),
-) -> (Vec<Hit>, usize, Stats) {
-    let mut hits = Vec::new();
-    let mut errors = 0;
-    let mut bytes_hashed = 0;
-    let (files, skipped) = crate::work::ordered(
-        workers,
-        batch_size,
-        inspect,
-        |result| match result {
-            Ok((hit, bytes)) => {
-                bytes_hashed += bytes;
-                hits.extend(hit);
+type Inspection = io::Result<(Option<Hit>, u64)>;
+type Results = (Vec<Hit>, Vec<String>, Stats);
+
+fn skip(path: &Path, why: impl std::fmt::Display) -> String {
+    format!("SKIPPED | {} | {why}", path.display())
+}
+
+fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
+    let path = job.path.as_path();
+    if let Some((rule, folder, marker)) = job.app {
+        let hashable = !rule.hashes.is_empty() && filename_matches(rule, path);
+        let digest = binary(path, hashable)?;
+        let mut bytes = 0;
+        let mut evidence = Evidence::Advisory;
+        if let Some((hash, count)) = digest {
+            bytes = count;
+            if index.hashes.contains_key(&hash) {
+                let hex = hex_digest(hash);
+                if rule.hashes.contains(&hex) {
+                    evidence = if index.approved(rule, path, &hex, Some(folder)) {
+                        Evidence::Leftover(hex)
+                    } else {
+                        Evidence::UnapprovedHash
+                    };
+                }
             }
-            Err(_) => errors += 1,
+        }
+        let hit = (marker || !matches!(evidence, Evidence::Advisory)).then(|| Hit {
+            product_id: rule.id.clone(),
+            label: rule.label.clone(),
+            path: path.to_owned(),
+            evidence,
+        });
+        return Ok((hit, bytes));
+    }
+    installer(index, path)
+}
+
+// Path-only jobs keep the open file count bounded by the workers. Enumeration
+// is iterative and the batches drain as they fill, even for large directory trees.
+fn discover<'a>(
+    index: &Index<'_>,
+    workers: usize,
+    visit: impl FnOnce(&mut dyn FnMut(Job<'a>)) -> Vec<String>,
+) -> Results {
+    let mut hits = Vec::new();
+    let mut skipped = Vec::new();
+    let mut stats = Stats::default();
+    let enumeration = crate::work::ordered(
+        workers,
+        128,
+        |job: Job<'a>| {
+            #[cfg(windows)]
+            let result = crate::cleanup::retry_locked(|| inspect(index, &job), std::thread::sleep)
+                .map(|(value, _)| value);
+            #[cfg(not(windows))]
+            let result = inspect(index, &job);
+            result.map_err(|e| skip(&job.path, e))
+        },
+        |result| {
+            stats.files += 1;
+            match result {
+                Ok((hit, bytes)) => {
+                    stats.bytes_hashed += bytes;
+                    hits.extend(hit);
+                }
+                Err(note) => skipped.push(note),
+            }
         },
         visit,
     );
-    (
-        hits,
-        skipped + errors,
-        Stats {
-            files,
-            bytes_hashed,
-        },
-    )
-}
-
-struct AppFile<'a> {
-    rule: &'a Rule,
-    folder: &'a str,
-    path: PathBuf,
-    marker: bool,
-    file: Option<File>,
-}
-
-fn inspect_app(index: &Index<'_>, job: AppFile<'_>) -> Inspection {
-    let AppFile {
-        rule,
-        folder,
-        path,
-        marker,
-        file,
-    } = job;
-    let mut evidence = Evidence::Advisory;
-    let mut bytes = 0;
-    if let Some(file) = file {
-        let (hash, count) = digest_with_size(file)?;
-        bytes = count;
-        if rule.hashes.contains(&hash) && filename_matches(rule, &path) {
-            evidence = if index.approved(rule, &path, &hash, Some(folder)) {
-                Evidence::Leftover(hash)
-            } else {
-                Evidence::UnapprovedHash
-            };
-        }
-    }
-    let hit = (marker || !matches!(evidence, Evidence::Advisory)).then(|| Hit {
-        product_id: rule.id.clone(),
-        label: rule.label.clone(),
-        path,
-        evidence,
-    });
-    Ok((hit, bytes))
+    skipped.extend(enumeration);
+    (hits, skipped, stats)
 }
 
 #[cfg(test)]
 pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
     let (hits, skipped, _) = folders_with_stats(index, roots, 1);
-    (hits, skipped)
+    (hits, skipped.len())
 }
 
-pub fn folders_with_stats(
-    index: &Index<'_>,
-    roots: &[PathBuf],
-    workers: usize,
-) -> (Vec<Hit>, usize, Stats) {
-    // At most eight open files per batch, one on the serial path. Admission
-    // stays in discovery order so scheduling cannot change the byte budget.
-    let batch_size = if workers <= 1 { 1 } else { workers.min(4) * 2 };
-    discover(
-        workers,
-        batch_size,
-        |job| inspect_app(index, job),
-        |submit| visit_folders(index, roots, submit),
-    )
+pub fn folders_with_stats(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
+    discover(index, workers, |submit| visit_folders(index, roots, submit))
 }
 
-// One level under a known app directory, plus the specific nested paths in the
-// rules. No recursive search or directory removal. A name match is advisory.
+// Only the rule's AppData subfolders and explicit marker paths are in scope.
 fn visit_folders<'a>(
     index: &Index<'a>,
     roots: &[PathBuf],
-    submit: &mut dyn FnMut(AppFile<'a>),
-) -> (usize, usize) {
-    let mut files = 0;
-    let mut skipped = 0;
-    let mut left = MAX_BATCH;
-    let mut extras = MAX_EXES;
-    let mut seen = HashSet::new();
+    submit: &mut dyn FnMut(Job<'a>),
+) -> Vec<String> {
+    let mut notes = Vec::new();
     for root in roots {
-        if !ordinary(root) {
+        if let Err(e) = check_path(root) {
+            notes.push(skip(root, e));
             continue;
         }
         for r in index.active {
@@ -347,92 +419,90 @@ fn visit_folders<'a>(
             }
             for folder in &r.folders {
                 let dir = root.join(folder.replace('/', std::path::MAIN_SEPARATOR_STR));
-                // Most folders are absent. Avoid walking all ancestors for every miss.
                 match fs::symlink_metadata(&dir) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    Ok(m) if m.is_dir() && ordinary(&dir) => {}
-                    _ => {
-                        skipped += 1;
+                    Err(e) => {
+                        notes.push(skip(&dir, e));
                         continue;
                     }
+                    Ok(m) if !m.is_dir() => {
+                        notes.push(skip(&dir, "expected an application folder"));
+                        continue;
+                    }
+                    _ => {}
                 }
-                let mut candidates = Vec::new();
+                if let Err(e) = check_path(&dir) {
+                    notes.push(skip(&dir, e));
+                    continue;
+                }
+                let mut markers = HashSet::new();
                 for name in &r.markers {
                     let path = dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
                     match fs::symlink_metadata(&path) {
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Ok(m) if m.is_file() => candidates.push((path, true)),
-                        _ => skipped += 1,
-                    }
-                }
-                // A leftover may have a different filename than the main app.
-                // Only consider additional EXEs in a built-in product directory.
-                if !r.hashes.is_empty()
-                    && index
-                        .reviewed
-                        .iter()
-                        .any(|b| b.id == r.id && b.label == r.label && b.folders.contains(folder))
-                {
-                    match fs::read_dir(&dir) {
-                        Ok(entries) => {
-                            for entry in entries {
-                                let Ok(entry) = entry else {
-                                    skipped += 1;
-                                    continue;
-                                };
-                                let path = entry.path();
-                                if exe(&path) && filename_matches(r, &path) {
-                                    if extras == 0 {
-                                        skipped += 1;
-                                        continue;
-                                    }
-                                    extras -= 1;
-                                    candidates.push((path, false));
-                                }
-                            }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(e) => {
+                            notes.push(skip(&path, e));
+                            continue;
                         }
-                        Err(_) => skipped += 1,
+                        Ok(m) if !m.is_file() => {
+                            notes.push(skip(&path, "expected an executable file"));
+                            continue;
+                        }
+                        _ => {}
                     }
-                }
-                for (path, marker) in candidates {
-                    if !seen.insert((r.label.as_str(), path.as_os_str().to_ascii_lowercase())) {
+                    markers.insert(path.as_os_str().to_ascii_lowercase());
+                    if let Err(e) = check_path(&path) {
+                        notes.push(skip(&path, e));
                         continue;
                     }
-                    files += 1;
-                    let file = match binary(&path) {
-                        Ok(Some(file)) => file,
-                        Ok(None) => continue,
-                        Err(_) => {
-                            skipped += 1;
-                            continue;
-                        }
-                    };
-                    let file = if r.hashes.is_empty() {
-                        None
-                    } else {
-                        let Ok(meta) = file.metadata() else {
-                            skipped += 1;
-                            continue;
-                        };
-                        if meta.len() > MAX_INSTALLER.min(left) {
-                            skipped += 1;
-                            continue;
-                        }
-                        left -= meta.len();
-                        Some(file)
-                    };
-                    submit(AppFile {
-                        rule: r,
-                        folder,
+                    submit(Job {
                         path,
-                        marker,
-                        file,
+                        app: Some((r, folder, true)),
                     });
+                }
+                if r.hashes.is_empty() {
+                    continue;
+                }
+                let entries = match fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        notes.push(skip(&dir, e));
+                        continue;
+                    }
+                };
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            notes.push(skip(&dir, format_args!("cannot enumerate entry: {e}")));
+                            continue;
+                        }
+                    };
+                    let path = entry.path();
+                    if !exe(&path)
+                        || !filename_matches(r, &path)
+                        || markers.contains(&path.as_os_str().to_ascii_lowercase())
+                    {
+                        continue;
+                    }
+                    match entry.metadata() {
+                        Ok(m) => {
+                            if let Some(reason) = redirect(&m) {
+                                notes.push(skip(&path, reason));
+                            } else if m.is_file() {
+                                submit(Job {
+                                    path,
+                                    app: Some((r, folder, false)),
+                                });
+                            }
+                        }
+                        Err(e) => notes.push(skip(&path, e)),
+                    }
                 }
             }
         }
     }
-    (files, skipped)
+    notes
 }
 
 fn exe(path: &Path) -> bool {
@@ -441,13 +511,11 @@ fn exe(path: &Path) -> bool {
 }
 
 fn installer(index: &Index<'_>, path: &Path) -> Inspection {
-    let Some(file) = binary(path)? else {
-        return Ok((None, 0));
-    };
-    let (hash, bytes) = digest_with_size(file)?;
-    let Some(ids) = index.hashes.get(hash.as_str()) else {
+    let (digest, bytes) = binary(path, true)?.expect("requested hash");
+    let Some(ids) = index.hashes.get(&digest) else {
         return Ok((None, bytes));
     };
+    let hash = hex_digest(digest);
     let mut advisory = None;
     for &i in ids {
         let rule = &index.active[i];
@@ -475,56 +543,66 @@ fn installer(index: &Index<'_>, path: &Path) -> Inspection {
 
 #[cfg(test)]
 pub fn installers(index: &Index<'_>, root: &Path, workers: usize) -> io::Result<(Vec<Hit>, usize)> {
-    let (hits, skipped, _) = installers_with_stats(index, root, workers)?;
-    Ok((hits, skipped))
+    let (hits, skipped, _) = installers_with_stats(index, root, workers, false)?;
+    Ok((hits, skipped.len()))
 }
 
 pub fn installers_with_stats(
     index: &Index<'_>,
     root: &Path,
     workers: usize,
-) -> io::Result<(Vec<Hit>, usize, Stats)> {
-    if !ordinary(root) {
-        return Err(io::Error::other("Downloads is unavailable or redirected."));
-    }
-    let entries = fs::read_dir(root)?;
-    Ok(discover(
-        workers,
-        128,
-        |path: PathBuf| installer(index, &path),
-        |submit| visit_downloads(entries, submit),
-    ))
-}
-
-fn visit_downloads(entries: fs::ReadDir, submit: &mut dyn FnMut(PathBuf)) -> (usize, usize) {
-    let mut skipped = 0;
-    let mut left = MAX_BATCH;
-    let mut remaining = MAX_EXES;
-    for entry in entries {
-        let Ok(entry) = entry else {
-            skipped += 1;
-            continue;
-        };
-        let path = entry.path();
-        if !exe(&path) {
-            continue;
+    recursive: bool,
+) -> io::Result<Results> {
+    check_path(root)?;
+    let first = fs::read_dir(root)?;
+    Ok(discover(index, workers, |submit| {
+        let mut notes = Vec::new();
+        let mut pending = Vec::new();
+        let mut dir = root.to_owned();
+        let mut entries = first;
+        loop {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(v) => v,
+                    Err(e) => {
+                        notes.push(skip(&dir, format_args!("cannot enumerate entry: {e}")));
+                        continue;
+                    }
+                };
+                // On Windows DirEntry reuses the directory enumeration data.
+                let path = entry.path();
+                if !recursive && !exe(&path) {
+                    continue;
+                }
+                let m = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        notes.push(skip(&path, e));
+                        continue;
+                    }
+                };
+                if let Some(reason) = redirect(&m) {
+                    if exe(&path) || (recursive && (m.is_dir() || m.is_symlink())) {
+                        notes.push(skip(&path, reason));
+                    }
+                } else if recursive && m.is_dir() {
+                    pending.push(path);
+                } else if m.is_file() && exe(&path) {
+                    submit(Job { path, app: None });
+                }
+            }
+            entries = loop {
+                let Some(next) = pending.pop() else {
+                    return notes;
+                };
+                dir = next;
+                match check_path(&dir).and_then(|_| fs::read_dir(&dir)) {
+                    Ok(entries) => break entries,
+                    Err(e) => notes.push(skip(&dir, e)),
+                }
+            };
         }
-        let Ok(m) = entry.metadata() else {
-            skipped += 1;
-            continue;
-        };
-        if m.is_symlink() || m.len() > MAX_INSTALLER.min(left) || remaining == 0 {
-            skipped += 1;
-            continue;
-        }
-        if !m.is_file() || m.len() < 68 {
-            continue;
-        }
-        left -= m.len();
-        remaining -= 1;
-        submit(path);
-    }
-    (MAX_EXES - remaining, skipped)
+    }))
 }
 
 #[cfg(test)]
@@ -714,10 +792,11 @@ mod tests {
         assert!(installers(&retired, &root, 4).unwrap().0.is_empty());
         let index = Index::fixture(&pinned);
         let matches = |limit| {
-            let (hits, skipped, stats) = installers_with_stats(&index, &root, limit).unwrap();
+            let (hits, skipped, stats) =
+                installers_with_stats(&index, &root, limit, false).unwrap();
             assert_eq!(stats.files, 133);
             assert_eq!(stats.bytes_hashed, 133 * pe.len() as u64);
-            assert_eq!(skipped, 0);
+            assert!(skipped.is_empty(), "{skipped:?}");
             assert_eq!(hits.len(), 133);
             hits.into_iter()
                 .map(|h| h.candidate().unwrap().0.to_owned())
@@ -751,15 +830,18 @@ mod tests {
         for workers in [1, 2, 4] {
             let (hits, skipped, stats) =
                 folders_with_stats(&index, std::slice::from_ref(&root), workers);
-            assert_eq!(skipped, 0);
+            assert_eq!(skipped.len(), 1);
+            assert!(skipped[0].contains("invalid.exe") && skipped[0].contains("not a Windows PE"));
             assert_eq!(stats, expected);
             assert_eq!(hits.len(), rule.markers.len());
             for (hit, name) in hits.iter().zip(&rule.markers) {
                 assert_eq!(hit.product_id, rule.id);
                 assert_eq!(hit.candidate().unwrap().0, dir.join(name));
             }
-            let (hits, skipped, stats) = installers_with_stats(&index, &dir, workers).unwrap();
-            assert_eq!(skipped, 0);
+            let (hits, skipped, stats) =
+                installers_with_stats(&index, &dir, workers, false).unwrap();
+            assert_eq!(skipped.len(), 1);
+            assert!(skipped[0].contains("invalid.exe") && skipped[0].contains("not a Windows PE"));
             assert_eq!(stats, expected);
             assert_eq!(hits.len(), 17);
         }
@@ -767,7 +849,109 @@ mod tests {
     }
 
     #[test]
-    fn oversized_files_are_skipped_before_hashing() {
+    fn signatures_across_read_boundaries_hash_the_whole_file() {
+        let root = fixture("offset");
+        let path = root.join("late-header.exe");
+        for at in [64usize, 4094, 256 * 1024 - 2, 256 * 1024 + 57] {
+            let mut data = vec![47; at + 65540];
+            data[..2].copy_from_slice(b"MZ");
+            data[60..64].copy_from_slice(&(at as u32).to_le_bytes());
+            data[at..at + 4].copy_from_slice(b"PE\0\0");
+            fs::write(&path, &data).unwrap();
+            let (digest, n) = binary(&path, true).unwrap().unwrap();
+            assert_eq!(n, data.len() as u64);
+            assert_eq!(hex_digest(digest), format!("{:x}", Sha256::digest(&data)));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_exes_report_the_exact_path_and_keep_scanning_after_a_skip() {
+        let root = fixture("recursive");
+        let dir = root.join("one").join("two");
+        fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("not-a-program.exe");
+        let good = dir.join("setup.ExE");
+        fs::write(&bad, b"just text").unwrap();
+        fs::write(&good, fake_pe()).unwrap();
+        let mut rules = rules();
+        let digest = format!("{:x}", Sha256::digest(fake_pe()));
+        rules
+            .iter_mut()
+            .find(|r| r.id == "one-browser")
+            .unwrap()
+            .hashes
+            .push(digest.clone());
+        let index = Index::fixture(&rules);
+        for workers in [1, 4] {
+            let (hits, skips, stats) = installers_with_stats(&index, &root, workers, true).unwrap();
+            assert_eq!(
+                skips,
+                vec![format!(
+                    "SKIPPED | {} | not a Windows PE executable",
+                    bad.display()
+                )]
+            );
+            assert_eq!(stats.files, 2);
+            assert_eq!(stats.bytes_hashed, 68);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].candidate(), Some((good.as_path(), digest.as_str())));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exclusive_lock_reports_the_path_and_windows_reason() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = fixture("busy");
+        let path = root.join("busy.exe");
+        fs::write(&path, fake_pe()).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let index = Index::fixture(&[]);
+        let (hits, skips, stats) = installers_with_stats(&index, &root, 2, true).unwrap();
+        assert!(hits.is_empty() && stats.bytes_hashed == 0);
+        assert_eq!(skips.len(), 1);
+        assert!(
+            skips[0].contains(&path.display().to_string())
+                && skips[0].contains("sharing violation")
+                && skips[0].contains("retries exhausted (2)"),
+            "{skips:?}"
+        );
+        drop(lock);
+        assert_eq!(
+            installers_with_stats(&index, &root, 2, true)
+                .unwrap()
+                .2
+                .bytes_hashed,
+            68
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn do_not_descend_into_redirected_subdirectories() {
+        let root = fixture("linked-downloads");
+        let link = root.join("loop");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let (hits, skips, stats) =
+            installers_with_stats(&Index::fixture(&[]), &root, 2, true).unwrap();
+        assert!(hits.is_empty() && stats.files == 0);
+        assert_eq!(
+            skips,
+            vec![format!("SKIPPED | {} | symbolic link", link.display())]
+        );
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn large_files_are_streamed_past_the_old_limit() {
         let root = fixture("size");
         let dir = root.join("OB");
         fs::create_dir(&dir).unwrap();
@@ -777,17 +961,14 @@ mod tests {
             .write(true)
             .open(&path)
             .unwrap()
-            .set_len(MAX_INSTALLER + 1)
+            .set_len((256 << 20) + 1)
             .unwrap();
         let r = rules();
         let index = Index::new(&r);
-        let (_, skipped, stats) = folders_with_stats(&index, std::slice::from_ref(&root), 4);
-        assert_eq!(skipped, 1);
+        let (hits, skipped, stats) = installers_with_stats(&index, &root, 2, true).unwrap();
         assert_eq!(stats.files, 1);
-        assert_eq!(stats.bytes_hashed, 0);
-        let (_, skipped, stats) = installers_with_stats(&index, &dir, 2).unwrap();
-        assert_eq!(skipped, 1);
-        assert_eq!(stats, Stats::default());
+        assert!(skipped.is_empty() && hits.is_empty());
+        assert_eq!(stats.bytes_hashed, (256 << 20) + 1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -843,9 +1024,9 @@ mod tests {
                 let (hits, skipped, stats) = if app {
                     folders_with_stats(&index, std::slice::from_ref(&root), workers)
                 } else {
-                    installers_with_stats(&index, &dir, workers).unwrap()
+                    installers_with_stats(&index, &dir, workers, false).unwrap()
                 };
-                assert!(hits.is_empty() && skipped == 0);
+                assert!(hits.is_empty() && skipped.is_empty());
                 assert_eq!(stats.files, 512);
                 assert_eq!(stats.bytes_hashed, 512 * bytes.len() as u64);
                 println!(

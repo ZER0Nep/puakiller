@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signing
 
-REPO = "ZER0Nep/puakiller"
+REPO = "TOTH-INC/puakiller"
 REMOTE = f"https://github.com/{REPO}.git"
 STATE = Path("/var/lib/puakiller-builder")
 CONFIG = Path("/opt/puakiller-builder/config.json")

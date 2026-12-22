@@ -4,7 +4,7 @@ use crate::scan::{self, Hit, Index};
 use crate::session;
 use std::collections::HashSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::{
     Win32::{System::Com::*, UI::Shell::*},
     core::GUID,
@@ -20,38 +20,50 @@ fn known(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-fn registrations(parent: &RegKey, index: &Index<'_>, results: &mut Vec<Hit>) -> usize {
-    let mut errors = 0;
-    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
-        let reg = parent.open_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            KEY_READ | view,
-        );
+fn skip(report: &mut Report, path: impl std::fmt::Display, reason: impl std::fmt::Display) {
+    report.notes.push(format!("SKIPPED | {path} | {reason}"));
+    report.skipped += 1;
+}
+
+fn registrations(parent: &RegKey, hive: &str, index: &Index<'_>, report: &mut Report) {
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
+        let path = format!(r"{hive}\{UNINSTALL} ({bits}-bit)");
+        let reg = parent.open_subkey_with_flags(UNINSTALL, KEY_READ | view);
         let reg = match reg {
             Ok(k) => k,
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::NotFound {
-                    errors += 1;
+                    skip(report, &path, e);
                 }
                 continue;
             }
         };
         for entry in reg.enum_keys() {
-            let Ok(key) = entry.and_then(|k| reg.open_subkey_with_flags(k, KEY_READ | view)) else {
-                errors += 1;
-                continue;
+            let subkey = match entry {
+                Ok(k) => k,
+                Err(e) => {
+                    skip(report, &path, format_args!("cannot enumerate subkey ({e})"));
+                    continue;
+                }
+            };
+            let key = match reg.open_subkey_with_flags(&subkey, KEY_READ | view) {
+                Ok(k) => k,
+                Err(e) => {
+                    skip(report, format_args!(r"{path}\{subkey}"), e);
+                    continue;
+                }
             };
             let Ok(name) = key.get_value::<String, _>("DisplayName") else {
                 continue;
             };
             if let Some(r) = index.registered(&name)
-                && !results.iter().any(|h| h.label == r.label)
+                && !report.hits.iter().any(|h| h.label == r.label)
             {
-                results.push(Hit::registered(r));
+                report.hits.push(Hit::registered(r));
             }
         }
     }
-    errors
 }
 
 const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -91,80 +103,82 @@ fn registered_profiles() -> io::Result<Vec<ProfileEntry>> {
             .open_subkey_with_flags(&sid, KEY_READ | KEY_WOW64_64KEY)
             .and_then(|k| k.get_value::<String, _>("ProfileImagePath"))
             .and_then(|p| session::expand(&p));
-        profiles.push(
-            path.map(|p| (sid.clone(), p))
-                .map_err(|e| io::Error::other(format!("{sid}: {e}"))),
-        );
+        profiles.push(path.map(|p| (sid.clone(), p)).map_err(|e| {
+            io::Error::other(format!(r"HKLM\{PROFILE_LIST}\{sid}\ProfileImagePath | {e}"))
+        }));
     }
     Ok(profiles)
+}
+
+fn append_scan(report: &mut Report, (hits, notes, stats): (Vec<Hit>, Vec<String>, scan::Stats)) {
+    report.scan.files += stats.files;
+    report.scan.bytes_hashed += stats.bytes_hashed;
+    report.skipped += notes.len();
+    report.notes.extend(notes);
+    report.hits.extend(hits);
+}
+
+fn scan_installers(
+    index: &Index<'_>,
+    dir: &Path,
+    recursive: bool,
+    report: &mut Report,
+    workers: usize,
+) {
+    // Missing optional desktop folders are normal for a new or signed-out
+    // profile. The scanner rechecks each existing path before enumeration.
+    if std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        report.notes.push(format!("ABSENT | {}", dir.display()));
+        return;
+    }
+    match scan::installers_with_stats(index, dir, workers, recursive) {
+        Ok(result) => append_scan(report, result),
+        Err(e) => skip(report, dir.display(), e),
+    }
+}
+
+enum InstallerRoots<'a> {
+    RegisteredProfile(&'a Path),
+    CurrentDownloads(Option<PathBuf>),
 }
 
 fn scan_locations(
     index: &Index<'_>,
     roots: &[PathBuf],
-    downloads: Option<PathBuf>,
+    installers: InstallerRoots<'_>,
     report: &mut Report,
     workers: usize,
 ) {
     let mut safe = Vec::new();
     for root in roots {
-        if scan::ordinary(root) && root.is_dir() {
-            safe.push(root.clone());
-        } else if std::fs::symlink_metadata(root)
-            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        {
-            continue;
-        } else {
-            report.notes.push(format!(
-                "SKIPPED | unavailable or redirected | {}",
-                root.display()
-            ));
-            report.skipped += 1;
+        match scan::check_path(root).and_then(|_| std::fs::metadata(root)) {
+            Ok(m) if m.is_dir() => safe.push(root.clone()),
+            Ok(_) => skip(report, root.display(), "expected an application directory"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => skip(report, root.display(), e),
         }
     }
-    let (matches, skips, stats) = scan::folders_with_stats(index, &safe, workers);
-    report.scan = stats;
-    report.hits.extend(matches);
-    if skips > 0 {
-        report.notes.push(format!(
-            "SKIPPED | {skips} unsafe, unreadable or over-limit application entries"
-        ));
-        report.skipped += skips;
-    }
-    if let Some(dir) = downloads {
-        if std::fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-            report.notes.push(format!("ABSENT | {}", dir.display()));
-        } else {
-            match scan::installers_with_stats(index, &dir, workers) {
-                Ok((items, n, stats)) => {
-                    report.scan.files += stats.files;
-                    report.scan.bytes_hashed += stats.bytes_hashed;
-                    report.hits.extend(items);
-                    if n > 0 {
-                        report.notes.push(format!(
-                            "SKIPPED | {n} unreadable, redirected or over-limit downloads | {}",
-                            dir.display()
-                        ));
-                    }
-                    report.skipped += n;
-                }
-                Err(e) => {
-                    report
-                        .notes
-                        .push(format!("SKIPPED | {} | {e}", dir.display()));
-                    report.skipped += 1;
-                }
+    append_scan(report, scan::folders_with_stats(index, &safe, workers));
+    match installers {
+        InstallerRoots::RegisteredProfile(home) => {
+            // Only literal children of the already validated local ProfileList
+            // home. Never resolve a user's shell folder overrides under SYSTEM.
+            for name in ["Desktop", "Documents", "Downloads"] {
+                scan_installers(index, &home.join(name), true, report, workers);
             }
         }
-    } else {
-        report.notes.push("SKIPPED | Downloads unavailable".into());
-        report.skipped += 1;
+        InstallerRoots::CurrentDownloads(Some(dir)) => {
+            scan_installers(index, &dir, false, report, workers);
+        }
+        InstallerRoots::CurrentDownloads(None) => {
+            skip(report, "Downloads", "known folder unavailable");
+        }
     }
 }
 
 type ProfileEntry = io::Result<(String, PathBuf)>;
 
-fn profile(index: &Index<'_>, sid: &str, home: &std::path::Path, workers: usize) -> Report {
+fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report {
     let mut report = Report {
         scope: home.display().to_string(),
         ..Default::default()
@@ -173,13 +187,7 @@ fn profile(index: &Index<'_>, sid: &str, home: &std::path::Path, workers: usize)
     // independently, including for users currently signed out.
     match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ | KEY_WOW64_64KEY) {
         Ok(hive) => {
-            report.skipped = registrations(&hive, index, &mut report.hits);
-            if report.skipped > 0 {
-                report.notes.push(format!(
-                    "SKIPPED | unreadable registration entries: {}",
-                    report.skipped
-                ));
-            }
+            registrations(&hive, &format!(r"HKU\{sid}"), index, &mut report);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             report
@@ -187,8 +195,7 @@ fn profile(index: &Index<'_>, sid: &str, home: &std::path::Path, workers: usize)
                 .push("REGISTRY | user hive offline | scanning profile files".into());
         }
         Err(e) => {
-            report.notes.push(format!("SKIPPED | registry | {e}"));
-            report.skipped += 1;
+            skip(&mut report, format_args!(r"HKU\{sid}"), e);
         }
     }
     let local = home.join("AppData").join("Local");
@@ -200,7 +207,7 @@ fn profile(index: &Index<'_>, sid: &str, home: &std::path::Path, workers: usize)
     scan_locations(
         index,
         &roots,
-        Some(home.join("Downloads")),
+        InstallerRoots::RegisteredProfile(home),
         &mut report,
         workers,
     );
@@ -220,15 +227,28 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
                 continue;
             }
         };
-        if !user_sid(&sid)
-            || !session::fixed_disk(&home)
-            || home.parent().is_none()
-            || !scan::ordinary(&home)
-            || !home.is_dir()
-        {
+        let checked = if !user_sid(&sid) {
+            Err(io::Error::other("not an interactive profile SID"))
+        } else if !session::fixed_disk(&home) || home.parent().is_none() {
+            Err(io::Error::other(
+                "profile must be a directory below a fixed drive root",
+            ))
+        } else {
+            scan::check_path(&home)
+                .and_then(|_| std::fs::metadata(&home))
+                .and_then(|m| {
+                    if m.is_dir() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("profile is not a directory"))
+                    }
+                })
+        };
+        if let Err(e) = checked {
             log.note(&format!(
-                "SKIPPED | {sid} | profile unavailable or redirected | {}",
-                home.display()
+                "SKIPPED | {} | profile {} | {e}",
+                home.display(),
+                sid
             ))?;
             unavailable += 1;
             continue;
@@ -329,10 +349,11 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         None => Index::new(&catalog.entries),
     };
     let mut report = Report::default();
-    report.skipped = registrations(
+    registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
+        "HKLM",
         &index,
-        &mut report.hits,
+        &mut report,
     );
     if let Some(profiles) = profiles {
         report.scope = "machine registrations".into();
@@ -340,26 +361,22 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         return all_profiles(log, &index, profiles);
     }
     report.scope = "current profile".into();
-    report.skipped += registrations(&RegKey::predef(HKEY_CURRENT_USER), &index, &mut report.hits);
-    if report.skipped > 0 {
-        report.notes.push(format!(
-            "SKIPPED | unreadable registration entries: {}",
-            report.skipped
-        ));
-    }
+    registrations(
+        &RegKey::predef(HKEY_CURRENT_USER),
+        "HKCU",
+        &index,
+        &mut report,
+    );
     let mut roots = vec![base.join("Programs"), base];
     if let Some(roaming) = known(&FOLDERID_RoamingAppData) {
         roots.push(roaming);
     } else {
-        report
-            .notes
-            .push("SKIPPED | RoamingAppData unavailable".into());
-        report.skipped += 1;
+        skip(&mut report, "RoamingAppData", "known folder unavailable");
     }
     scan_locations(
         &index,
         &roots,
-        known(&FOLDERID_Downloads),
+        InstallerRoots::CurrentDownloads(known(&FOLDERID_Downloads)),
         &mut report,
         workers,
     );
@@ -405,6 +422,121 @@ mod tests {
         for entry in list.into_iter().flatten() {
             assert!(user_sid(&entry.0));
         }
+    }
+
+    #[test]
+    fn registered_profile_recurses_only_in_three_local_installer_folders() {
+        let home = std::env::temp_dir().join(format!("pua-roots-test-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let targets = [
+            home.join("Desktop").join("New").join("viewer.exe"),
+            home.join("Documents")
+                .join("Year")
+                .join("May")
+                .join("viewer.exe"),
+            home.join("Downloads").join("Archive").join("viewer.exe"),
+            home.join("Downloads").join("viewer.exe"),
+        ];
+        let excluded = [
+            home.join("Pictures").join("viewer.exe"),
+            home.join("OneDrive").join("Desktop").join("viewer.exe"),
+            home.join("viewer.exe"),
+        ];
+        let mut sample = [0u8; 68];
+        sample[..2].copy_from_slice(b"MZ");
+        sample[60] = 64;
+        sample[64..].copy_from_slice(b"PE\0\0");
+        for path in targets.iter().chain(&excluded) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, sample).unwrap();
+        }
+        let mut rules = scan::rules();
+        rules
+            .iter_mut()
+            .find(|r| r.id == "one-browser")
+            .unwrap()
+            .hashes
+            .push(scan::file_digest(fs::File::open(&targets[0]).unwrap()).unwrap());
+        // Discovery only, without approvals, the live registry or a cleanup run.
+        let index = Index::build(&rules, Vec::new());
+        let mut system = Report::default();
+        scan_locations(
+            &index,
+            &[],
+            InstallerRoots::RegisteredProfile(&home),
+            &mut system,
+            2,
+        );
+        assert_eq!(system.skipped, 0, "{:?}", system.notes);
+        assert_eq!(system.scan.files, targets.len());
+        assert_eq!(
+            system.scan.bytes_hashed,
+            (targets.len() * sample.len()) as u64
+        );
+        assert_eq!(system.hits.len(), targets.len());
+        for target in &targets {
+            assert!(system.hits.iter().any(|h| h.path() == target.as_path()));
+        }
+        assert!(system.hits.iter().all(|h| h.candidate().is_none()));
+
+        let mut current = Report::default();
+        scan_locations(
+            &index,
+            &[],
+            InstallerRoots::CurrentDownloads(Some(home.join("Downloads"))),
+            &mut current,
+            2,
+        );
+        assert_eq!(current.skipped, 0, "{:?}", current.notes);
+        assert_eq!(current.scan.files, 1);
+        assert_eq!(current.scan.bytes_hashed, sample.len() as u64);
+        assert_eq!(current.hits.len(), 1);
+        assert_eq!(current.hits[0].path(), targets[3].as_path());
+        for path in targets.iter().chain(&excluded) {
+            assert_eq!(fs::read(path).unwrap(), sample);
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn per_file_skips_and_metrics_accumulate_without_counting_absent_roots() {
+        let home = std::env::temp_dir().join(format!("pua-skip-test-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let mut report = Report::default();
+        for name in ["first.exe", "second.exe"] {
+            append_scan(
+                &mut report,
+                (
+                    Vec::new(),
+                    vec![format!("SKIPPED | {name} | test reason")],
+                    scan::Stats {
+                        files: 2,
+                        bytes_hashed: 68,
+                    },
+                ),
+            );
+        }
+        scan_locations(
+            &Index::build(&[], Vec::new()),
+            &[],
+            InstallerRoots::RegisteredProfile(&home),
+            &mut report,
+            1,
+        );
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.scan.files, 4);
+        assert_eq!(report.scan.bytes_hashed, 136);
+        assert_eq!(report.notes[0], "SKIPPED | first.exe | test reason");
+        assert_eq!(report.notes[1], "SKIPPED | second.exe | test reason");
+        assert_eq!(
+            report
+                .notes
+                .iter()
+                .filter(|n| n.starts_with("ABSENT | "))
+                .count(),
+            3
+        );
+        fs::remove_dir(home).unwrap();
     }
 
     #[test]

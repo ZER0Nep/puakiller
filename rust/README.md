@@ -16,7 +16,11 @@ Debug output is on by default. Launch without arguments. Both EXEs use an existi
 
 `DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
 
-Only loaded registry hives are checked. Exit codes are `0` complete, `1` partial and `2` setup or logging failure.
+SYSTEM scans local Desktop, Documents and Downloads folders recursively. Other runs check top-level Downloads. Both check listed AppData locations. Only loaded registry hives are checked.
+
+A `SKIPPED` line gives the path and reason. If Windows cannot list a directory, the directory is the last known path. Temporary locks get two retries. Links, junctions and offline placeholders stay untouched.
+
+Exit codes are `0` complete, `1` partial and `2` setup or logging failure.
 
 <details>
 <summary>Build both EXEs on Linux with Docker</summary>
@@ -27,7 +31,7 @@ From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 docker build -t pua-builder:1.100.1 rust/build
 mkdir -p rust/.cargo-cache rust/target
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.1 pua-builder:1.100.1 python3 build/release.py
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.2 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 

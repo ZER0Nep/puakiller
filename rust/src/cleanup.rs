@@ -6,8 +6,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use windows::Win32::{
-    Foundation::HANDLE, Storage::FileSystem::*, System::SystemInformation::GetLocalTime,
+    Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HANDLE},
+    Storage::FileSystem::*,
+    System::SystemInformation::GetLocalTime,
 };
 
 fn timestamp() -> String {
@@ -187,11 +190,11 @@ impl Run {
                 let counts = &mut totals[job.owner];
                 let description = &job.description;
                 match result {
-                    Ok(()) => {
+                    Ok(retries) => {
                         counts.removed += 1;
                         self.products_with_removals
                             .insert(job.product_id.to_owned());
-                        self.note(&format!("REMOVED | {description}"))?;
+                        self.note(&format!("REMOVED | {description} | retries={retries}"))?;
                     }
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                         counts.skipped += 1;
@@ -256,19 +259,79 @@ impl Run {
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
-fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
+
+const RETRY_MS: [u64; 2] = [50, 150];
+const SHARING: i32 = ERROR_SHARING_VIOLATION.0 as i32;
+const LOCKED: i32 = ERROR_LOCK_VIOLATION.0 as i32;
+
+// The Windows bindings return HRESULTs, while std::fs reports raw Win32 codes.
+fn file_error(error: windows::core::Error) -> io::Error {
+    for code in [SHARING, LOCKED] {
+        if error.code() == windows::core::HRESULT::from_win32(code as u32) {
+            return io::Error::from_raw_os_error(code);
+        }
+    }
+    io::Error::other(error)
+}
+
+pub(crate) fn retry_locked<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut wait: impl FnMut(Duration),
+) -> io::Result<(T, usize)> {
+    let mut retries = 0;
+    loop {
+        let e = match attempt() {
+            Ok(value) => return Ok((value, retries)),
+            Err(e) => e,
+        };
+        let reason = match e.raw_os_error() {
+            Some(SHARING) => "Windows sharing violation",
+            Some(LOCKED) => "Windows lock violation",
+            _ if retries == 0 => return Err(e),
+            _ => return Err(io::Error::new(e.kind(), format!("{e} | retries={retries}"))),
+        };
+        let Some(&delay) = RETRY_MS.get(retries) else {
+            return Err(io::Error::other(format!(
+                "{reason} | {e} | retries exhausted ({retries})"
+            )));
+        };
+        wait(Duration::from_millis(delay));
+        retries += 1;
+    }
+}
+
+fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<usize> {
+    let (_, retries) = retry_locked(|| verify_and_mark(job, this_exe), std::thread::sleep)?;
+    // Never retry disposition after it succeeded. A new file may now own this path.
+    match fs::symlink_metadata(job.path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(retries),
+        Err(e) => Err(io::Error::other(format!(
+            "Cannot confirm removal after close | {e} | retries={retries}"
+        ))),
+        Ok(_) => Err(io::Error::other(format!(
+            "Path still exists after close | retries={retries}"
+        ))),
+    }
+}
+
+fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     let src = job.path;
-    if !scan::ordinary(src)
-        || !session::fixed_disk(src)
-        || !src
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-        || src
-            .canonicalize()?
-            .as_os_str()
-            .eq_ignore_ascii_case(this_exe.as_os_str())
+    scan::check_path(src)?;
+    if !session::fixed_disk(src) {
+        return Err(invalid("Path is not on a fixed disk"));
+    }
+    if !src
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
     {
-        return Err(invalid("Unsafe path or running cleaner"));
+        return Err(invalid("Expected an .exe file"));
+    }
+    if src
+        .canonicalize()?
+        .as_os_str()
+        .eq_ignore_ascii_case(this_exe.as_os_str())
+    {
+        return Err(invalid("Path identifies the running cleaner"));
     }
     // Open exclusively. Never follow a final reparse point or modify ACLs.
     let f = OpenOptions::new()
@@ -280,8 +343,11 @@ fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     let mut resolved = vec![0u16; 32768];
     let len =
         unsafe { GetFinalPathNameByHandleW(handle, &mut resolved, FILE_NAME_NORMALIZED) } as usize;
-    if len == 0 || len >= resolved.len() {
-        return Err(invalid("Cannot verify opened file path"));
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= resolved.len() {
+        return Err(invalid("Resolved path exceeds verification buffer"));
     }
     let actual = String::from_utf16(&resolved[..len]).map_err(io::Error::other)?;
     if !actual.strip_prefix(r"\\?\").is_some_and(|p| {
@@ -291,20 +357,25 @@ fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
         return Err(invalid("Path redirected during verification"));
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(io::Error::other)?;
-    if info.nNumberOfLinks != 1
-        || info.dwFileAttributes
-            & (FILE_ATTRIBUTE_DIRECTORY.0
-                | FILE_ATTRIBUTE_REPARSE_POINT.0
-                | FILE_ATTRIBUTE_READONLY.0
-                | FILE_ATTRIBUTE_SYSTEM.0
-                | FILE_ATTRIBUTE_OFFLINE.0)
-            != 0
-        || scan::file_digest(f.try_clone()?)? != job.hash
-        || !scan::ordinary(src)
-    {
-        return Err(invalid("File changed, linked, protected or unavailable"));
+    unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(file_error)?;
+    if info.nNumberOfLinks != 1 {
+        return Err(invalid("Expected exactly one hard link"));
     }
+    for (flag, reason) in [
+        (FILE_ATTRIBUTE_DIRECTORY, "Target is a directory"),
+        (FILE_ATTRIBUTE_REPARSE_POINT, "Target is a reparse point"),
+        (FILE_ATTRIBUTE_READONLY, "File is read-only"),
+        (FILE_ATTRIBUTE_SYSTEM, "File has the system attribute"),
+        (FILE_ATTRIBUTE_OFFLINE, "File is offline"),
+    ] {
+        if info.dwFileAttributes & flag.0 != 0 {
+            return Err(invalid(reason));
+        }
+    }
+    if scan::file_digest(f.try_clone()?)? != job.hash {
+        return Err(invalid("SHA-256 no longer matches the approved hash"));
+    }
+    scan::check_path(src)?;
     // FileDispositionInfo targets the same exclusive handle as the final hash.
     // Standard Windows deletion only, with no overwrite, forced unlock or reboot action.
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -316,17 +387,77 @@ fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
             std::mem::size_of_val(&disposition) as u32,
         )
     }
-    .map_err(io::Error::other)?;
+    .map_err(file_error)?;
     drop(f);
-    match fs::symlink_metadata(src) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(io::Error::other("Could not confirm removal after close")),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_locks_rerun_the_entire_attempt() {
+        let mut outcomes = [Some(SHARING), Some(LOCKED), None].into_iter();
+        let mut waits = Vec::new();
+        let (_, retries) = retry_locked::<()>(
+            || match outcomes.next().unwrap() {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Ok(()),
+            },
+            |delay| waits.push(delay.as_millis()),
+        )
+        .unwrap();
+        assert_eq!(retries, 2);
+        assert_eq!(waits, [50, 150]);
+    }
+
+    #[test]
+    fn persistent_locks_report_exhaustion_and_stop() {
+        for code in [SHARING, LOCKED] {
+            let mut attempts = 0;
+            let mut waits = 0;
+            let error = retry_locked::<()>(
+                || {
+                    attempts += 1;
+                    let status = windows::core::HRESULT::from_win32(code as u32);
+                    Err(file_error(status.into()))
+                },
+                |_| waits += 1,
+            )
+            .unwrap_err();
+            assert_eq!((attempts, waits), (3, 2));
+            assert!(error.to_string().contains("retries exhausted (2)"));
+            assert!(error.to_string().contains("violation"));
+        }
+    }
+
+    #[test]
+    fn access_denied_and_changed_files_stop_immediately() {
+        let denied = retry_locked::<()>(
+            || Err(io::Error::from_raw_os_error(5)),
+            |_| panic!("Access denied is not a lock"),
+        )
+        .unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(5));
+
+        let mut attempts = 0;
+        let changed = retry_locked::<()>(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(io::Error::from_raw_os_error(SHARING)),
+                    2 => Err(invalid("Hash changed")),
+                    _ => panic!("A failed verification must stop retries"),
+                }
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(changed.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(changed.to_string(), "Hash changed | retries=1");
+    }
+
     fn fixture(case: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
             "pua-test-{}-{}-{}",
@@ -391,7 +522,7 @@ mod tests {
         let index = scan::Index::fixture(&rules);
         let (mut hits, skipped, scan) =
             scan::folders_with_stats(&index, std::slice::from_ref(&root), 2);
-        assert_eq!(skipped, 0);
+        assert!(skipped.is_empty());
         hits.push(Hit::registered(index.registered("OneBrowser").unwrap()));
         hits.push(
             hits.iter()
@@ -421,8 +552,9 @@ mod tests {
         fs::write(&unrelated, [pe(), vec![1]].concat()).unwrap();
         let r = sample_rules(&installer);
         let index = scan::Index::fixture(&r);
-        let (mut hits, skipped, scan) = scan::installers_with_stats(&index, &root, 2).unwrap();
-        assert_eq!(skipped, 0);
+        let (mut hits, skipped, scan) =
+            scan::installers_with_stats(&index, &root, 2, false).unwrap();
+        assert!(skipped.is_empty());
         let mut run = Run::start(&root).unwrap();
         let advisory = Hit::registered(index.registered("WaveBrowser").unwrap());
         process(&mut run, vec![advisory.clone()], Default::default()).unwrap();
@@ -446,13 +578,15 @@ mod tests {
         fs::write(&b, pe()).unwrap();
         let r = sample_rules(&a);
         let (found, _, scan) =
-            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2).unwrap();
+            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2, false).unwrap();
         fs::write(&a, [pe(), vec![1]].concat()).unwrap();
         fs::hard_link(&b, root.join("other.exe")).unwrap();
         let mut run = Run::start(&root).unwrap();
         process(&mut run, found, scan).unwrap();
         assert_eq!(run.finish(r.len(), 1, 0).unwrap(), 1);
         assert!(log_of(&root).contains("products_found=1 | products_with_removals=0"));
+        assert!(log_of(&root).contains("SHA-256 no longer matches the approved hash"));
+        assert!(log_of(&root).contains("Expected exactly one hard link"));
         assert!(
             a.exists()
                 && b.exists()
@@ -469,13 +603,20 @@ mod tests {
         fs::write(&b, pe()).unwrap();
         let r = sample_rules(&a);
         let (found, _, scan) =
-            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2).unwrap();
+            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2, false).unwrap();
         let lock = File::open(&a).unwrap();
         let mut run = Run::start(&root).unwrap();
         run.current_exe = b.canonicalize().unwrap();
         process(&mut run, found, scan).unwrap();
         assert_eq!(run.finish(r.len(), 1, 0).unwrap(), 1);
         drop(lock);
+        let text = log_of(&root);
+        assert!(text.contains("Path identifies the running cleaner"));
+        assert!(
+            text.lines().any(|line| {
+                line.contains("locked.exe") && line.contains("retries exhausted (2)")
+            })
+        );
         assert!(
             a.exists()
                 && b.exists()
@@ -490,7 +631,7 @@ mod tests {
         fs::write(&src, pe()).unwrap();
         let r = sample_rules(&src);
         let (hits, _, scan) =
-            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2).unwrap();
+            scan::installers_with_stats(&scan::Index::fixture(&r), &root, 2, false).unwrap();
         let base = directory(&root, "PUA-Killer").unwrap();
         fs::write(base.join("Logs"), "blocked").unwrap();
         assert!(Run::start(&root).is_err());

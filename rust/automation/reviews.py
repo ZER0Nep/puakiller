@@ -25,7 +25,7 @@ def _merge(pr, number, head):
     if (pr["number"] == number and pr["merged"] is True and pr["state"] == "closed"
             and pr["merge_commit_sha"] == head and base["ref"] == "main"
             and type(repo["id"]) is int and repo["id"] == 1265912267
-            and repo["full_name"] == "ZER0Nep/puakiller"
+            and repo["full_name"] == "TOTH-INC/puakiller"
             and _SHA.fullmatch(pr["head"]["sha"])):
         return pr["head"]["sha"], pr["merged_at"], pr["changed_files"]
 

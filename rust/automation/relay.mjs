@@ -1,6 +1,6 @@
 // Only a fixed notification crosses the socket. The builder reads GitHub directly.
 const utf8 = new TextEncoder();
-const repo = "ZER0Nep/puakiller";
+const repo = "TOTH-INC/puakiller";
 const maxPayload = 5_000_000;
 const empty = status => new Response(null, {status, headers: {"Cache-Control":"no-store"}});
 

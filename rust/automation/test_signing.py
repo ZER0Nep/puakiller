@@ -47,7 +47,7 @@ def history(trees):
 
 def reviewed_merge(commit, changes, owner=83472500):
     pr = {"number": 7, "state": "closed", "merged": True, "merge_commit_sha": commit,
-          "base": {"ref": "main", "repo": {"id": 1265912267, "full_name": "ZER0Nep/puakiller"}},
+          "base": {"ref": "main", "repo": {"id": 1265912267, "full_name": "TOTH-INC/puakiller"}},
           "head": {"sha": TIP}, "merged_at": "2026-01-02T03:04:05Z",
           "changed_files": len(changes)}
     return {
