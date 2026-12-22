@@ -547,6 +547,53 @@ pub fn installers(index: &Index<'_>, root: &Path, workers: usize) -> io::Result<
     Ok((hits, skipped.len()))
 }
 
+// Old Windows Documents aliases are redundant with the separate profile
+// roots. Read only the link itself. This exception never authorizes traversal.
+#[cfg(windows)]
+fn default_media_alias(root: &Path, path: &Path, meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    };
+    let required = (FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_DIRECTORY
+        | FILE_ATTRIBUTE_REPARSE_POINT)
+        .0;
+    let attrs = meta.file_attributes();
+    if attrs & required != required
+        || attrs & FILE_ATTRIBUTE_OFFLINE.0 != 0
+        || path.parent() != Some(root)
+        || root.file_name() != Some(std::ffi::OsStr::new("Documents"))
+    {
+        return false;
+    }
+    let (Some(home), Some(name)) = (root.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return false;
+    };
+    let folder = match name.to_lowercase().as_str() {
+        "my music" | "ma musique" => "Music",
+        "my pictures" | "mes images" => "Pictures",
+        "my videos" | "mes vidéos" => "Videos",
+        _ => return false,
+    };
+    fs::read_link(path).is_ok_and(|target| same_media_target(&target, &home.join(folder)))
+}
+
+#[cfg(windows)]
+fn same_media_target(target: &Path, expected: &Path) -> bool {
+    let Some(raw) = target.to_str() else {
+        return false;
+    };
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    // Compare the literal target, without resolving any links or "..".
+    expected
+        .as_os_str()
+        .eq_ignore_ascii_case(std::ffi::OsStr::new(raw))
+}
+
 pub fn installers_with_stats(
     index: &Index<'_>,
     root: &Path,
@@ -582,6 +629,10 @@ pub fn installers_with_stats(
                     }
                 };
                 if let Some(reason) = redirect(&m) {
+                    #[cfg(windows)]
+                    if recursive && default_media_alias(root, &path, &m) {
+                        continue;
+                    }
                     if exe(&path) || (recursive && (m.is_dir() || m.is_symlink())) {
                         notes.push(skip(&path, reason));
                     }
@@ -898,6 +949,67 @@ mod tests {
             assert_eq!(hits[0].candidate(), Some((good.as_path(), digest.as_str())));
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn alias_targets_must_be_the_exact_sibling() {
+        let expected = Path::new(r"C:\Profiles\Example\Music");
+        for path in [
+            r"C:\Profiles\Example\Music",
+            r"\\?\C:\profiles\example\MUSIC",
+        ] {
+            assert!(same_media_target(Path::new(path), expected));
+        }
+        for path in [
+            r"D:\Profiles\Example\Music",
+            r"C:\Profiles\Other\Music",
+            r"C:\Profiles\Example\Videos",
+            r"C:\Profiles\Example\Music\More",
+            r"..\Music",
+            r"\\host\share\Music",
+            r"C:\Profiles\Example\Documents\..\Music",
+        ] {
+            assert!(!same_media_target(Path::new(path), expected));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated NTFS fixture with Windows junctions"]
+    fn documents_junctions_are_never_followed_or_double_counted() {
+        let home = PathBuf::from(std::env::var_os("PUA_JUNCTION_FIXTURE").unwrap());
+        let docs = home.join("Documents");
+        let index = Index::fixture(&[]);
+        let (hits, notes, stats) = installers_with_stats(&index, &docs, 2, true).unwrap();
+        assert!(hits.is_empty());
+        assert_eq!(stats.files, 0, "followed a junction");
+        assert!(notes.is_empty(), "{notes:?}");
+        for name in ["Music", "Pictures", "Videos"] {
+            let (_, notes, stats) =
+                installers_with_stats(&index, &home.join(name), 2, true).unwrap();
+            assert!(notes.is_empty(), "{notes:?}");
+            assert_eq!(stats.files, 1);
+        }
+        let other = home.join("Other").join("Documents");
+        let (_, notes, stats) = installers_with_stats(&index, &other, 2, true).unwrap();
+        assert_eq!(stats.files, 0);
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        for path in [
+            "My Music",
+            "Mes images",
+            "My Videos",
+            "Custom",
+            r"Nested\Ma musique",
+        ] {
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note
+                        .starts_with(&format!("SKIPPED | {} |", other.join(path).display()))),
+                "{notes:?}"
+            );
+        }
     }
 
     #[cfg(windows)]

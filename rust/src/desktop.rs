@@ -163,7 +163,14 @@ fn scan_locations(
         InstallerRoots::RegisteredProfile(home) => {
             // Only literal children of the already validated local ProfileList
             // home. Never resolve a user's shell folder overrides under SYSTEM.
-            for name in ["Desktop", "Documents", "Downloads"] {
+            for name in [
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Music",
+                "Pictures",
+                "Videos",
+            ] {
                 scan_installers(index, &home.join(name), true, report, workers);
             }
         }
@@ -425,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_profile_recurses_only_in_three_local_installer_folders() {
+    fn registered_profile_recurses_only_in_six_local_installer_folders() {
         let home = std::env::temp_dir().join(format!("pua-roots-test-{}", std::process::id()));
         fs::create_dir(&home).unwrap();
         let targets = [
@@ -436,9 +443,19 @@ mod tests {
                 .join("viewer.exe"),
             home.join("Downloads").join("Archive").join("viewer.exe"),
             home.join("Downloads").join("viewer.exe"),
+            home.join("Music").join("Album").join("viewer.EXE"),
+            home.join("Pictures").join("2026").join("viewer.exe"),
+            home.join("Videos")
+                .join("Clips")
+                .join("More")
+                .join("viewer.exe"),
         ];
         let excluded = [
-            home.join("Pictures").join("viewer.exe"),
+            home.join("Saved Games").join("viewer.exe"),
+            home.join("OneDrive").join("Pictures").join("viewer.exe"),
+            home.join("Music").join("track.mp3"),
+            home.join("Pictures").join("photo.jpg"),
+            home.join("Videos").join("clip.mp4"),
             home.join("OneDrive").join("Desktop").join("viewer.exe"),
             home.join("viewer.exe"),
         ];
@@ -534,7 +551,7 @@ mod tests {
                 .iter()
                 .filter(|n| n.starts_with("ABSENT | "))
                 .count(),
-            3
+            6
         );
         fs::remove_dir(home).unwrap();
     }
@@ -550,17 +567,19 @@ mod tests {
         let x = a.join("AppData/Local/Programs/OB/OneBrowser.exe");
         let y = b.join("AppData/Roaming/OneBrowser/Application/OneBrowser.exe");
         let z = b.join("Downloads/sample.exe");
+        let music = a.join("Music/More/sample.exe");
+        let pictures = b.join("Pictures/Album/sample.exe");
+        let videos = c.join("Videos/Archive/sample.exe");
         let ignored = dir.join("NoRegistration/AppData/Local/OB/OneBrowser.exe");
         let keep = b.join("Downloads/normal.exe");
         let mut sample = [0u8; 68];
         sample[..2].copy_from_slice(b"MZ");
         sample[60] = 64;
         sample[64..].copy_from_slice(b"PE\0\0");
-        for exe in [&x, &y, &z, &ignored] {
+        for exe in [&x, &y, &z, &music, &pictures, &videos, &ignored] {
             fs::create_dir_all(exe.parent().unwrap()).unwrap();
             fs::write(exe, sample).unwrap();
         }
-        fs::create_dir(&c).unwrap();
         fs::write(&keep, [sample.as_slice(), &[2]].concat()).unwrap();
         let mut rules = scan::rules();
         rules
@@ -583,6 +602,7 @@ mod tests {
         );
         assert!(ignored.exists() && keep.exists());
         assert!(!x.exists() && !y.exists() && !z.exists());
+        assert!(!music.exists() && !pictures.exists() && !videos.exists());
         let file = fs::read_dir(dir.join("PUA-Killer/Logs"))
             .unwrap()
             .next()
@@ -591,7 +611,7 @@ mod tests {
             .path();
         let text = fs::read_to_string(file).unwrap();
         let debug = format!(
-            "DEBUG | active_rules={} | profiles_scanned=3 | files_scanned=4 | bytes_hashed=273",
+            "DEBUG | active_rules={} | profiles_scanned=3 | files_scanned=7 | bytes_hashed=477",
             rules.len()
         );
         for needle in [
@@ -602,11 +622,11 @@ mod tests {
             "PROFILES | scanned=3 | skipped=1",
             debug.as_str(),
             "products_found=1 | products_with_removals=1",
-            "DONE | removed=3 | review=0 | skipped=1 | failed=0",
+            "DONE | removed=6 | review=0 | skipped=1 | failed=0",
         ] {
             assert!(text.contains(needle), "{needle}");
         }
-        assert_eq!(text.matches("REMOVED |").count(), 3);
+        assert_eq!(text.matches("REMOVED |").count(), 6);
         assert!(!text.contains("NoRegistration"));
         fs::remove_dir_all(dir).unwrap();
     }

@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "pua-killer"
-version = "2.1.2"
+version = "2.1.3"
 dependencies = [
  "ed25519-dalek",
  "serde",
