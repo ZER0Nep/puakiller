@@ -118,9 +118,16 @@ fn evidence(s: &str) -> bool {
             .all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
+// This fixed SYSTEM policy is compiled in. It grants no permissions to
+// contributed rules, other Kingsoft products or the shared parent.
+pub(crate) const WPS_TARGET: &str = "Local/Kingsoft/WPS Office";
+
 // A contributor can request only an application-specific leaf, never an
 // arbitrary ACL, a profile root, a shared directory or an executable path.
 pub(crate) fn hardening_target(relative: &str) -> Option<&str> {
+    if relative == WPS_TARGET {
+        return Some("WPS Office");
+    }
     let leaf = relative
         .strip_prefix("Local/Programs/")
         .or_else(|| relative.strip_prefix("Local/"))
@@ -180,8 +187,8 @@ impl Rule {
         if !evidence(&self.source) {
             return Err("an HTTPS evidence URL is required");
         }
-        // Office inventory only. Shared vendor components and the unrelated
-        // antivirus are outside the scope of this exact display-name rule.
+        // Only inventory comes from the feed. A workstation uninstall is a
+        // separate built-in policy and never executes commands from JSON.
         if self.id == "wps-office" {
             if self.label == "WPS Office (Kingsoft)"
                 && self.names == ["WPS Office", "Kingsoft Office"]
@@ -200,10 +207,11 @@ impl Rule {
             && (self.hashes.is_empty()
                 || self.authenticode.is_some()
                 || !unique(&self.harden, 3, |p| {
-                    hardening_target(p).is_some_and(|leaf| {
-                        self.folders.iter().any(|d| d == leaf)
-                            && product_key(leaf) == product_key(&self.id)
-                    })
+                    p != WPS_TARGET
+                        && hardening_target(p).is_some_and(|leaf| {
+                            self.folders.iter().any(|d| d == leaf)
+                                && product_key(leaf) == product_key(&self.id)
+                        })
                 }))
         {
             return Err("hardening requires hashes and up to three exact product AppData paths");

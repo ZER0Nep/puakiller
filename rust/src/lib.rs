@@ -20,6 +20,12 @@ mod session;
 mod update;
 #[cfg(any(windows, test))]
 mod work;
+#[cfg(windows)]
+mod wps;
+#[cfg(windows)]
+mod wps_access;
+#[cfg(windows)]
+mod wps_msi;
 
 /// Only the online binary opts in to fetching rules from GitHub.
 pub enum Edition {

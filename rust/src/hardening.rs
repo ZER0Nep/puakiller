@@ -21,6 +21,7 @@ use windows::{
 };
 
 const ACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
+use crate::library::WPS_TARGET;
 
 pub(crate) fn protect(home: &Path, relative: &str) -> io::Result<bool> {
     if !session::system()? {
@@ -46,15 +47,16 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
         return Err(invalid());
     }
     let appdata = home.join("AppData");
-    let parent = match scope {
+    let mut parent = match scope {
         "Local" => appdata.join("Local"),
+        "Local/Kingsoft" if relative == WPS_TARGET => appdata.join("Local"),
         "Local/Programs" => appdata.join("Local").join("Programs"),
         "Roaming" => appdata.join("Roaming"),
         _ => return Err(invalid()),
     };
 
     // Keep every ancestor pinned, including the home and drive root, until the
-    // atomic create finishes. Never create missing parents or follow a junction.
+    // atomic create finishes. All ancestors through Local must already exist.
     let mut pins = Vec::new();
     for path in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
         match pin_directory(path) {
@@ -78,6 +80,27 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
     .map_err(io::Error::other)?;
     if flags & FILE_PERSISTENT_ACLS == 0 {
         return Err(io::Error::other("Volume lacks persistent ACL support"));
+    }
+
+    if relative == WPS_TARGET {
+        // Kingsoft is shared with other products. Only this one intermediate
+        // directory may be created, with its normal inherited permissions.
+        parent.push("Kingsoft");
+        let shared = match pin_directory(&parent) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&parent) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+                // Verify the object actually present, even if another process
+                // won the creation race. Never trust a replacement junction.
+                pin_directory(&parent)?
+            }
+            Err(e) => return Err(e),
+        };
+        pins.push(shared);
     }
 
     let path = HSTRING::from(parent.join(leaf).as_os_str());
@@ -112,12 +135,12 @@ fn create_if_absent(home: &Path, relative: &str) -> io::Result<bool> {
     }
 }
 
-fn pin_directory(path: &Path) -> io::Result<File> {
+pub(crate) fn pin_directory(path: &Path) -> io::Result<File> {
     // FILE_LIST_DIRECTORY participates in sharing checks. Opening for attributes
     // alone would not reliably prevent a rename. Exclude write and delete.
     let file = OpenOptions::new()
         .read(true)
-        .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0)
+        .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0)
         .share_mode(FILE_SHARE_READ.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
@@ -169,6 +192,69 @@ mod tests {
             let _ = LocalFree(Some(HLOCAL(sd.0)));
             result
         }
+    }
+
+    #[test]
+    fn wps_only_protects_the_leaf_and_preserves_shared_data() {
+        let root = std::env::temp_dir().join(format!("pua-wps-hardening-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let appdata = root.join("AppData");
+        let local = appdata.join("Local");
+        let shared = local.join("Kingsoft");
+        let target = shared.join("WPS Office");
+        let attempt = || create_if_absent(&root, WPS_TARGET);
+        fs::create_dir(&appdata).unwrap();
+        assert!(!attempt().unwrap());
+        assert!(!local.exists());
+        fs::create_dir(&local).unwrap();
+        let other = local.join("Other");
+        fs::create_dir(&other).unwrap();
+        let inherited = dacl(&other);
+        let original_local = dacl(&local);
+        assert!(create_if_absent(&root, "Local/Kingsoft/Other").is_err());
+        assert!(!shared.exists());
+        match std::os::windows::fs::symlink_dir(&other, &shared) {
+            Ok(()) => {
+                assert!(attempt().is_err());
+                assert!(fs::read_dir(&other).unwrap().next().is_none());
+                fs::remove_dir(&shared).unwrap();
+            }
+            Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD.0 as i32) => {}
+            Err(e) => panic!("symlink fixture failed: {e}"),
+        }
+
+        assert!(attempt().unwrap());
+        assert_eq!(dacl(&shared), inherited);
+        assert_eq!(
+            dacl(&target).replace("D:PAI(", "D:P("),
+            ACL.replace("FRFX", "0x1200a9")
+        );
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        fs::remove_dir(&target).unwrap();
+
+        let sibling = shared.join("OtherProduct.txt");
+        fs::write(&sibling, b"preserve").unwrap();
+        assert!(attempt().unwrap());
+        assert!(!attempt().unwrap());
+        fs::remove_dir(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        let original_target = dacl(&target);
+        let document = target.join("document.txt");
+        fs::write(&document, b"keep").unwrap();
+        assert!(!attempt().unwrap());
+        assert_eq!(fs::read(&document).unwrap(), b"keep");
+        assert_eq!(fs::read(&sibling).unwrap(), b"preserve");
+        assert_eq!(dacl(&target), original_target);
+        assert_eq!(dacl(&shared), inherited);
+        assert_eq!(dacl(&local), original_local);
+        fs::remove_file(document).unwrap();
+        fs::remove_file(sibling).unwrap();
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(shared).unwrap();
+        fs::remove_dir(other).unwrap();
+        fs::remove_dir(local).unwrap();
+        fs::remove_dir(appdata).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

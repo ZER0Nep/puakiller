@@ -25,7 +25,13 @@ fn skip(report: &mut Report, path: impl std::fmt::Display, reason: impl std::fmt
     report.skipped += 1;
 }
 
-fn registrations(parent: &RegKey, hive: &str, index: &Index<'_>, report: &mut Report) {
+fn registrations(
+    parent: &RegKey,
+    hive: &str,
+    index: &Index<'_>,
+    report: &mut Report,
+    machine_wps: bool,
+) {
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
         let path = format!(r"{hive}\{UNINSTALL} ({bits}-bit)");
@@ -57,9 +63,19 @@ fn registrations(parent: &RegKey, hive: &str, index: &Index<'_>, report: &mut Re
             let Ok(name) = key.get_value::<String, _>("DisplayName") else {
                 continue;
             };
-            if let Some(r) = index.registered(&name)
+            let office = crate::wps::office_name(&name);
+            if office && machine_wps {
+                // Machine policy reports the actual outcome separately.
+                continue;
+            }
+            if let Some(r) = index.registered(if office { "WPS Office" } else { &name })
                 && !report.hits.iter().any(|h| h.label == r.label)
             {
+                if office && hive != "HKLM" {
+                    report
+                        .notes
+                        .push("WPS | per-user installation | machine uninstall unavailable".into());
+                }
                 report.hits.push(Hit::registered(r));
             }
         }
@@ -188,14 +204,13 @@ type ProfileEntry = io::Result<(String, PathBuf)>;
 fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report {
     let mut report = Report {
         scope: home.display().to_string(),
-        home: Some(home.to_path_buf()),
         ..Default::default()
     };
     // Only consult hives already loaded by Windows. Files are scanned
     // independently, including for users currently signed out.
     match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ | KEY_WOW64_64KEY) {
         Ok(hive) => {
-            registrations(&hive, &format!(r"HKU\{sid}"), index, &mut report);
+            registrations(&hive, &format!(r"HKU\{sid}"), index, &mut report, false);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             report
@@ -222,7 +237,12 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report 
     report
 }
 
-fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) -> io::Result<u8> {
+fn all_profiles(
+    mut log: Run,
+    index: &Index<'_>,
+    profiles: Vec<ProfileEntry>,
+    wps: bool,
+) -> io::Result<u8> {
     let mut seen = HashSet::new();
     let mut homes = Vec::new();
     let mut unavailable = 0;
@@ -279,7 +299,7 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
         let reports = crate::work::map(batch, workers, |(sid, home)| {
             profile(index, sid, home, per_profile)
         });
-        log.process_profiles(&reports, workers, index)?;
+        log.process(&reports, workers)?;
     }
     let scanned = homes.len();
     if scanned == 0 && unavailable == 0 {
@@ -289,6 +309,7 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
     log.note(&format!(
         "PROFILES | scanned={scanned} | skipped={unavailable}"
     ))?;
+    log.enforce_acls(&homes, index, wps, crate::hardening::protect)?;
     log.finish(index.rule_count(), scanned, unavailable)
 }
 enum CatalogSource {
@@ -352,6 +373,8 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         }
     };
     log.note(&status)?;
+    #[cfg(feature = "online")]
+    let offline = approvals.is_none();
     let index = match approvals {
         Some(reviewed) => Index::build(&catalog.entries, reviewed),
         None => Index::new(&catalog.entries),
@@ -370,16 +393,27 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &mut report,
         scan::program_files(&index, &machine_roots, workers),
     );
+    // The checkpoint is acquired only after validating the live feed.
+    // On any fallback even the built-in policy is detection only.
+    #[cfg(feature = "online")]
+    let trusted = checkpoint.get().is_some() || offline;
+    #[cfg(not(feature = "online"))]
+    let trusted = true;
+    let wps = system && trusted && index.wps_inventory();
     registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
         "HKLM",
         &index,
         &mut report,
+        wps,
     );
     if let Some(profiles) = profiles {
         report.scope = "machine registrations and signed applications".into();
         log.process(&[report], workers)?;
-        return all_profiles(log, &index, profiles);
+        if wps {
+            crate::wps::uninstall(&mut log, &machine_roots)?;
+        }
+        return all_profiles(log, &index, profiles, wps);
     }
     report.scope = "current profile".into();
     registrations(
@@ -387,6 +421,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         "HKCU",
         &index,
         &mut report,
+        false,
     );
     let mut roots = vec![base.join("Programs"), base];
     if let Some(roaming) = known(&FOLDERID_RoamingAppData) {
@@ -611,7 +646,7 @@ mod tests {
             Ok(("S-1-5-21-0-0-0-1004".into(), c)),
         ];
         assert_eq!(
-            all_profiles(run, &scan::Index::fixture(&rules), profiles).unwrap(),
+            all_profiles(run, &scan::Index::fixture(&rules), profiles, false).unwrap(),
             1
         );
         assert!(ignored.exists() && keep.exists());

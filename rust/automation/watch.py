@@ -181,8 +181,10 @@ def publish(head, entries, version, out):
                 "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
                 "Other matches, including Authenticode-only detections, are logged for review. "
-                "Under SYSTEM, an approved hardening rule can protect a missing AppData folder "
-                "after removal. Existing folders are left alone.\n\n"+marker
+                "\n\n**SYSTEM policy** attempts silent removal of verified machine-wide WPS Office "
+                "installations. After cleanup, approved AppData paths including the WPS Office "
+                "install folder are protected across all validated profiles, even on a clean scan. "
+                "Existing folders are left alone.\n\n"+marker
         })
     rid = release["id"]
     require(release["draft"] and isinstance(rid,int),"expected draft")

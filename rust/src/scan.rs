@@ -76,19 +76,19 @@ impl<'a> Index<'a> {
                 && filename_matches(base, path)
         })
     }
-    // Both the entire active rule and the removed file's hash must be
-    // covered by the same review. Legacy hash approvals grant no ACL rights.
+    // A prior hash approval does not grant a newly contributed ACL scope.
     #[cfg(any(windows, test))]
-    pub(crate) fn hardening(&self, id: &str, hash: &str) -> &[String] {
+    pub(crate) fn hardening(&self) -> impl Iterator<Item = (&str, &str)> {
         self.active
             .iter()
-            .find(|r| {
-                r.id == id
-                    && !r.harden.is_empty()
-                    && r.hashes.iter().any(|h| h == hash)
-                    && self.reviewed.contains(r)
-            })
-            .map_or(&[], |r| r.harden.as_slice())
+            .filter(|r| !r.harden.is_empty() && !r.hashes.is_empty() && self.reviewed.contains(r))
+            .flat_map(|r| r.harden.iter().map(|p| (r.id.as_str(), p.as_str())))
+    }
+    #[cfg(windows)]
+    pub(crate) fn wps_inventory(&self) -> bool {
+        self.active
+            .iter()
+            .any(|r| r.id == "wps-office" && r.validate().is_ok())
     }
 }
 fn filename_matches(rule: &Rule, path: &Path) -> bool {
@@ -1016,27 +1016,20 @@ mod tests {
     #[test]
     fn previous_hash_approval_never_grants_new_hardening() {
         let r = rules().into_iter().find(|r| r.id == "one-launch").unwrap();
-        let hash = &r.hashes[0];
         let mut changed = r.clone();
         changed.harden = vec!["Local/OneLaunch".into()];
         let active = [changed.clone()];
-        let old = Index::build(&active, vec![r.clone()]);
-        assert!(old.hardening(&r.id, hash).is_empty());
-        assert!(
-            Index::build(&active, vec![])
-                .hardening(&r.id, hash)
-                .is_empty()
-        );
+        let old = Index::build(&active, vec![r]);
+        assert_eq!(old.hardening().count(), 0);
+        assert_eq!(Index::build(&active, vec![]).hardening().count(), 0);
         let approved = Index::fixture(&active);
-        assert!(approved.hardening(&r.id, "different").is_empty());
-        assert_eq!(approved.hardening(&r.id, hash), ["Local/OneLaunch"]);
+        assert_eq!(
+            approved.hardening().collect::<Vec<_>>(),
+            [("one-launch", "Local/OneLaunch")]
+        );
         let mut edited = changed;
         edited.source.push_str("?amended");
-        assert!(
-            Index::build(&active, vec![edited])
-                .hardening(&r.id, hash)
-                .is_empty()
-        );
+        assert_eq!(Index::build(&active, vec![edited]).hardening().count(), 0);
     }
 
     #[test]
