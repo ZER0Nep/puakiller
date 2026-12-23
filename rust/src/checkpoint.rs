@@ -10,7 +10,7 @@ use std::path::Path;
 use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
 
 // Each signed projection has its own digest at the same sequence.
-const NAME: &str = "catalog-v4.checkpoint";
+const NAME: &str = "catalog-v5.checkpoint";
 const MAGIC: &[u8; 24] = b"PUA-Killer checkpoint v1";
 const SIZE: usize = 128;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;

@@ -77,6 +77,12 @@ From the repository root, run `cargo check --locked --manifest-path rust/Cargo.t
 
 SYSTEM counts exact alert names over seven days. Use 1–8 names and a threshold of 1–128 events. Alert rules accept only the four fields above. They never authorize cleanup.
 
+## Kingsoft and WPS Office
+
+The [Kingsoft Antivirus entry](entries/kingsoft-antivirus.json) checks one exact Installed Apps name, ignoring ASCII case and surrounding spaces. A hit logs `PUA status unconfirmed`. It cannot trigger removal or ACL changes. The proposed English name from [issue #27](https://github.com/TOTH-INC/puakiller/issues/27#issuecomment-7990903525) still needs verification on a real installation. Other names and languages are outside this check.
+
+WPS Office is separate. [Eight historical file reports](wps-evidence.md) document two EXEs and six DLLs. None of those hashes was added for removal.
+
 ## Reinstall protection (ACLs)
 
 1. Open a product with verified EXE hashes in [entries](entries/). Use [OneBrowser](entries/one-browser.json) as a template. Add `harden` alongside `folders` and `hashes` in the same JSON object.

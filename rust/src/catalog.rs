@@ -125,7 +125,7 @@ mod signed {
             return Err("invalid payload");
         }
         let p: Payload<'_> = serde_json::from_slice(body).map_err(|_| "invalid payload")?;
-        if p.format != "puakiller-library-v4" || p.sequence == 0 {
+        if p.format != "puakiller-library-v5" || p.sequence == 0 {
             return Err("invalid format or sequence");
         }
         if p.issued > now.saturating_add(CLOCK_SKEW)
@@ -276,7 +276,7 @@ mod signed_tests {
     }
     fn payload(catalog: &Value) -> Value {
         json!({
-            "format":"puakiller-library-v4","sequence":42,
+            "format":"puakiller-library-v5","sequence":42,
             "issued":NOW-300,"expires":NOW+600,
             "catalog":catalog,"approved":[]
         })
@@ -472,6 +472,7 @@ mod signed_tests {
             ("format", json!("puakiller-library-v1")),
             ("format", json!("puakiller-library-v2")),
             ("format", json!("puakiller-library-v3")),
+            ("format", json!("puakiller-library-v4")),
             ("sequence", json!(0)),
             ("sequence", json!(-1)),
             ("issued", json!(NOW + 301)),
@@ -517,6 +518,28 @@ mod signed_tests {
         assert_eq!(fallback.entries.len(), embedded().entries.len());
     }
 
+    #[test]
+    fn signed_inventory_is_never_an_approval() {
+        let row: Value = serde_json::from_slice(include_bytes!(
+            "../../library/entries/kingsoft-antivirus.json"
+        ))
+        .unwrap();
+        let data = json!({"schema":1,"entries":[row]});
+        let (live, status) = feed(&data);
+        assert!(status.contains("verified"));
+        assert!(
+            crate::scan::Index::new(&live.entries)
+                .registration("Kingsoft Antivirus")
+                .unwrap()
+                .candidate()
+                .is_none()
+        );
+        let mut p = payload(&data);
+        p["approved"] = json!(["kingsoft-antivirus"]);
+        reject(wrap(&p.to_string()));
+        p["catalog"]["entries"][0]["hashes"] = json!(["9".repeat(64)]);
+        reject(wrap(&p.to_string()));
+    }
     #[test]
     fn signed_display_match_is_pathless_and_not_approvable() {
         let mut v = sample();
@@ -598,7 +621,7 @@ mod signed_tests {
     #[test]
     #[ignore = "verify a supplied production signed snapshot without scanning"]
     fn production_snapshot_without_scanning() {
-        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v4.json");
+        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v5.json");
         let raw = std::fs::read(path).unwrap();
         let (_, _, msg) = online(Some(raw), |sequence, digest| {
             sequence > 0 && digest.len() == 64

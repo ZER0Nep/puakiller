@@ -17,7 +17,7 @@ Both editions validate [JSON rules](../library/README.md#json-rules-in-the-v218)
 
 When `detect` rules exist, SYSTEM reads the threat name from up to 1,024 recent Defender events (ID 1116) over seven days. `ALERT HISTORY` shows coverage. A match counts as a review item. A past alert cannot establish what is installed today or trigger file removal.
 
-The online edition uses the signed v4 feed from v2.1.8 onward. Older editions keep their compatible feeds.
+The online edition uses the signed v4 feed in v2.1.8. The v2.1.9 preview uses v5 for a fixed [Kingsoft Antivirus inventory entry](../library/README.md#kingsoft-and-wps-office). It checks only the Installed Apps name. The entry cannot authorize any action. Older editions keep their existing feeds.
 
 ### Workstation policy
 

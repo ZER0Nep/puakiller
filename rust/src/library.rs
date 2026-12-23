@@ -254,6 +254,11 @@ fn evidence(s: &str) -> bool {
 // contributed rules, other Kingsoft products or the shared parent.
 pub(crate) const WPS_TARGET: &str = "Local/Kingsoft/WPS Office";
 
+pub(crate) const INVENTORY_ID: &str = "kingsoft-antivirus";
+const INVENTORY_NAME: &str = "Kingsoft Antivirus";
+const INVENTORY_SOURCE: &str =
+    "https://www.trendmicro.com/vinfo/us/threat-encyclopedia/malware/PUA.Win32.KingSoft.AW";
+
 // A contributor can request only an application-specific leaf, never an
 // arbitrary ACL, a profile root, a shared directory or an executable path.
 pub(crate) fn hardening_target(relative: &str) -> Option<&str> {
@@ -426,6 +431,27 @@ impl Rule {
         }
         // Only inventory comes from the feed. A workstation uninstall is a
         // separate built-in policy and never executes commands from JSON.
+        if self.id == INVENTORY_ID {
+            // An installed name establishes neither unwanted behavior nor a
+            // file identity. Never associate this registration with an action.
+            if self.label == INVENTORY_NAME
+                && self.names == [INVENTORY_NAME]
+                && self.source == INVENTORY_SOURCE
+                && self.aliases.is_empty()
+                && self.regex.is_none()
+                && self.exclude.is_empty()
+                && self.folders.is_empty()
+                && self.markers.is_empty()
+                && self.hashes.is_empty()
+                && self.hash_filename.is_none()
+                && self.authenticode.is_none()
+                && self.harden.is_empty()
+                && self.remove_if.is_none()
+            {
+                return Ok(());
+            }
+            return Err("Kingsoft Antivirus is limited to one exact inventory name");
+        }
         if self.id == "wps-office" {
             if self.label == "WPS Office (Kingsoft)"
                 && self.names == ["WPS Office", "Kingsoft Office"]
@@ -621,6 +647,43 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_inventory_entry_rejects_all_action_fields_and_identity_changes() {
+        use serde_json::{Value, json};
+        let entry: Value = serde_json::from_slice(include_bytes!(
+            "../../library/entries/kingsoft-antivirus.json"
+        ))
+        .unwrap();
+        let valid = |v: &Value| {
+            Library::parse(&serde_json::to_vec(&json!({"schema":1,"entries":[v]})).unwrap()).is_ok()
+        };
+        assert!(valid(&entry));
+        for (field, value) in [
+            ("id", json!("example")),
+            ("label", json!("Other")),
+            ("names", json!(["Other"])),
+            ("source", json!("https://example.org/other")),
+            ("aliases", json!(["Other"])),
+            ("regex", json!("Other")),
+            ("exclude", json!(["Other"])),
+            ("folders", json!(["Example"])),
+            ("markers", json!(["Example.exe"])),
+            ("hashes", json!(["b".repeat(64)])),
+            ("hashFilename", json!("Example.exe")),
+            (
+                "authenticode",
+                json!({"filename":"Example.exe","publisher":"Example"}),
+            ),
+            ("harden", json!(["Local/Example"])),
+            ("removeIf", json!({"scope":"installer","bytes":68})),
+            ("script", json!("test")),
+        ] {
+            let mut bad = entry.clone();
+            bad[field] = value;
+            assert!(!valid(&bad), "{field}");
+        }
+    }
 
     #[test]
     fn alert_rules_cannot_become_cleanup_actions() {

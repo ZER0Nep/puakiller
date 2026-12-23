@@ -412,6 +412,11 @@ impl Hit {
                 return format!("Authenticode verified | publisher={publisher} | SHA256={hash}")
                     .into();
             }
+            Evidence::Installed(NameMatch::Exact)
+                if self.product_id == crate::library::INVENTORY_ID =>
+            {
+                "Inventory only | Installed Apps name | PUA status unconfirmed"
+            }
             Evidence::Installed(NameMatch::Exact) => "Listed in Windows Installed apps",
             Evidence::Installed(NameMatch::Alias) => "Windows Installed apps | alias",
             Evidence::Installed(NameMatch::Regex) => "Windows Installed apps | regex",
@@ -1129,12 +1134,39 @@ mod tests {
             "WPS",
             "WPS Office Tools",
             "Kingsoft",
-            "Kingsoft Antivirus",
             "Shift",
         ] {
             assert!(r.registered(s).is_none());
         }
         assert!(Hit::installed("OneLaunch").candidate().is_none());
+    }
+    #[test]
+    fn exact_inventory_name_is_pathless_and_independent_of_office() {
+        let active = rules();
+        let index = Index::new(&active);
+        for name in ["Kingsoft Antivirus", " KINGSOFT ANTIVIRUS "] {
+            let hit = index.registration(name).unwrap();
+            assert_eq!(hit.product_id, crate::library::INVENTORY_ID);
+            assert!(hit.kind().contains("PUA status unconfirmed"));
+            assert!(hit.candidate().is_none() && hit.path().as_os_str().is_empty());
+        }
+        for name in [
+            "Kingsoft",
+            "Kingsoft Antivirus Plus",
+            "Other Kingsoft Antivirus",
+            "Kingsoft-Antivirus",
+        ] {
+            assert!(index.registration(name).is_none());
+        }
+        assert_eq!(
+            index.registration("Kingsoft Office").unwrap().product_id,
+            "wps-office"
+        );
+        assert!(
+            !index
+                .hardening()
+                .any(|(id, _)| id == crate::library::INVENTORY_ID)
+        );
     }
     #[test]
     fn kingsoft_inventory_never_grants_file_deletion() {

@@ -12,6 +12,8 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 The builder signs all feeds at the same sequence and publishes them in one commit. v2.1.8 uses `library/signed-v4.json`. Update the publisher and verify that feed before distributing the new online EXE. Older feeds omit alert rules and the entire entry and approval for any rule using `removeIf`. This prevents older clients from ignoring a required condition.
 
+The v2.1.9 preview adds `library/signed-v5.json`. The publisher restricts the Kingsoft Antivirus entry to the exact inventory fields and rejects any approval for it. Earlier feeds omit the entry so earlier readers can still validate their catalogs.
+
 Clients on v2.1.5–v2.1.7 use `library/signed-v3.json` with reviewed hardening paths and WPS Office inventory. v2.1.4 uses `library/signed-v2.json` without those additions. Older versions keep `library/signed.json`, which also omits Authenticode rules.
 
 When updating dependencies, refresh the isolated builder's Cargo cache with `cargo fetch --locked` for the pinned Linux and Windows GNU targets. Verify the build offline. The v4 feed carries display aliases, regex and per-rule exclusions. Older feeds keep only the explicit `names` from these rules and omit the rule when no names remain.

@@ -28,6 +28,7 @@ SIGNED = "library/signed.json"
 SIGNED_V2 = "library/signed-v2.json"
 SIGNED_V3 = "library/signed-v3.json"
 SIGNED_V4 = "library/signed-v4.json"
+SIGNED_V5 = "library/signed-v5.json"
 
 def require(ok, reason):
     if not ok:
@@ -127,8 +128,8 @@ def build(config, work, head, version):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4):
-    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4}
+def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4, signed_v5):
+    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4, SIGNED_V5:signed_v5}
     current = {}
     for item in git("ls-tree", "-z", head, *files).split(b"\0"):
         if item:
@@ -231,7 +232,7 @@ def tick(config, mode):
         # snapshot() still checks the exact pinned Rust and entry point trees.
         # Successful publication increments next_patch, consuming the request.
         engine_release = config.get("engine_release") == "2.1."+str(state["next_patch"])
-        if (not engine_release and state.get("signed_format")==signing.FORMAT_V4
+        if (not engine_release and state.get("signed_format")==signing.FORMAT_V5
                 and state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
                 and latest()==state["head"]):
             return
@@ -243,7 +244,7 @@ def tick(config, mode):
         *files, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
         require(latest()==head, "main changed during catalog check")
         head = update_catalog(head, *files)
-        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V4})
+        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V5})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -260,7 +261,7 @@ def tick(config, mode):
         head = update_catalog(head, *files)
         publish(head,entries,version,out)
         save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,
-              "signed_at":issued,"signed_format":signing.FORMAT_V4})
+              "signed_at":issued,"signed_format":signing.FORMAT_V5})
         print("Published",version,entries)
 
 def main():

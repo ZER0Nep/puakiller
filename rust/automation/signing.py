@@ -14,8 +14,11 @@ FORMAT = "puakiller-library-v1"
 FORMAT_V2 = "puakiller-library-v2"
 FORMAT_V3 = "puakiller-library-v3"
 FORMAT_V4 = "puakiller-library-v4"
+FORMAT_V5 = "puakiller-library-v5"
+INVENTORY = {"id": "kingsoft-antivirus", "label": "Kingsoft Antivirus", "names": ["Kingsoft Antivirus"],
+             "source": "https://www.trendmicro.com/vinfo/us/threat-encyclopedia/malware/PUA.Win32.KingSoft.AW"}
 FORMATS = {FORMAT: "envelope", FORMAT_V2: "envelope_v2", FORMAT_V3: "envelope_v3",
-           FORMAT_V4: "envelope_v4"}
+           FORMAT_V4: "envelope_v4", FORMAT_V5: "envelope_v5"}
 DAY = 86400
 LIFETIME = 30 * DAY
 REFRESH = 14 * DAY
@@ -44,6 +47,11 @@ def project(catalog, version):
     # Older readers reject unknown fields. Hardening is a separate action,
     # but Authenticode is a detection condition so v1 omits the entire rule.
     require(version in FORMATS, "unknown catalog format")
+    if version == FORMAT_V5:
+        return catalog
+    # Older clients reject the reserved name and would discard the full feed.
+    catalog = {**catalog, "entries": [e for e in catalog["entries"] if e["id"] != INVENTORY["id"]]}
+    require(catalog["entries"], "empty legacy catalog")
     if version == FORMAT_V4:
         return catalog
     # Without the extra condition an old client could delete the wrong
@@ -71,7 +79,7 @@ def projected_approvals(projected, approved):
 
 def validate(catalog, approved, version):
     require(version in FORMATS, "unknown catalog format")
-    require(version == FORMAT_V4 or "detections" not in catalog, "unsupported alert format")
+    require(version in (FORMAT_V4, FORMAT_V5) or "detections" not in catalog, "unsupported alert format")
     ids = {e["id"] for e in catalog["entries"]}
     for alert in catalog.get("detections", []):
         require(set(alert) == {"id","label","source","detect"} and alert["id"] not in ids
@@ -80,10 +88,13 @@ def validate(catalog, approved, version):
                 "unexpected alert data or approval")
         ids.add(alert["id"])
     for rule in catalog["entries"]:
-        require("detect" not in rule and rule["id"] != "kingsoft-antivirus",
-                "alert in executable rules")
+        require("detect" not in rule, "alert in executable rules")
+        if rule["id"] == INVENTORY["id"]:
+            require(version == FORMAT_V5 and rule == INVENTORY and rule["id"] not in approved,
+                    "invalid inventory entry or approval")
+            continue
         if {"aliases", "regex", "exclude"}.intersection(rule):
-            require(version == FORMAT_V4 and rule["id"] not in approved
+            require(version in (FORMAT_V4, FORMAT_V5) and rule["id"] not in approved
                     and rule["id"] not in {"wps-office", "pdf-view", "manualz-pdf", "pdf-prime"}
                     and set(rule) <= {"id", "label", "source", "names", "aliases", "regex", "exclude"},
                     "display matches must be v4 detection-only rules")
@@ -107,20 +118,20 @@ def validate(catalog, approved, version):
                     "duplicate or conflicting display exclusion")
         if "removeIf" in rule:
             condition = rule["removeIf"]
-            require(version == FORMAT_V4 and rule.get("hashes") and isinstance(condition,dict)
+            require(version in (FORMAT_V4, FORMAT_V5) and rule.get("hashes") and isinstance(condition,dict)
                     and set(condition) == {"scope", "bytes"}
                     and condition["scope"] in ("appData","installer")
                     and (condition["scope"] != "appData" or rule.get("folders"))
                     and type(condition["bytes"]) is int and 68 <= condition["bytes"] <= 2**53-1,
                     "invalid file condition")
         if rule["id"] == "wps-office":
-            require(version in (FORMAT_V3, FORMAT_V4) and not rule.get("hashes") and not rule.get("harden"),
+            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5) and not rule.get("hashes") and not rule.get("harden"),
                     "WPS Office is inventory-only in signed feeds")
         if "authenticode" in rule:
             require(version != FORMAT and isinstance(rule["authenticode"], dict)
                     and not rule.get("hashes"), "invalid detection-only Authenticode rule")
         if "harden" in rule:
-            require(version in (FORMAT_V3, FORMAT_V4) and rule.get("hashes")
+            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5) and rule.get("hashes")
                     and isinstance(rule["harden"], list) and rule["harden"],
                     "hardening requires a compatible hash rule")
     ids = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
@@ -300,7 +311,7 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
     missing = [v for v, key in FORMATS.items() if key not in record]
     if missing:
-        validate(catalog, allowed, FORMAT_V4)
+        validate(catalog, allowed, FORMAT_V5)
         private = credential(pub)
         for version in missing:
             projected = project(catalog, version)

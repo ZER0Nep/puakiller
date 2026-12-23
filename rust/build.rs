@@ -54,6 +54,13 @@ fn main() {
         }
         let mut rule: Rule =
             serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        if rule.id == library::INVENTORY_ID {
+            assert_eq!(
+                data.as_object().unwrap().len(),
+                4,
+                "unexpected fields in inventory entry"
+            );
+        }
         assert_eq!(
             path.file_stem().unwrap().to_str(),
             Some(rule.id.as_str()),

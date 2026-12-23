@@ -8,7 +8,7 @@
   "properties": {
     "id": {
       "description": "Stable ID matching the filename without .json",
-      "anyOf": [{ "$ref": "#/$defs/literal" }, { "const": "wps-office" }],
+      "anyOf": [{ "$ref": "#/$defs/literal" }, { "enum": ["wps-office", "kingsoft-antivirus"] }],
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
@@ -188,9 +188,19 @@
       }
     },
     {
-      "if": { "properties": { "id": { "enum": ["pdf-prime", "manualz-pdf", "wps-office"] } } },
+      "if": { "properties": { "id": { "enum": ["pdf-prime", "manualz-pdf", "wps-office", "kingsoft-antivirus"] } } },
       "then": {
         "oneOf": [
+          {
+            "required": ["names"],
+            "maxProperties": 4,
+            "properties": {
+              "id": { "const": "kingsoft-antivirus" },
+              "label": { "const": "Kingsoft Antivirus" },
+              "names": { "const": ["Kingsoft Antivirus"] },
+              "source": { "const": "https://www.trendmicro.com/vinfo/us/threat-encyclopedia/malware/PUA.Win32.KingSoft.AW" }
+            }
+          },
           {
             "required": ["names", "harden"],
             "properties": {
