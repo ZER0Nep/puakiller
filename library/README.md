@@ -19,4 +19,6 @@ Names only flag apps. For online removal, include the exact EXE SHA-256 and a [c
 
 For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) with a new ID and label. Set `authenticode.filename` to the exact EXE name and `authenticode.publisher` to the signing certificate's common name (CN). Set your own product folders or omit them. Leave out `names`, `markers`, `hashes` and `hashFilename`. Windows checks trust using its local cache. Update older EXEs once to support these rules.
 
+For **reinstall protection** from v2.1.5, propose a field like `"harden": ["Local/OneLaunch", "Roaming/OneLaunch"]` on a hashed product. Use up to three paths under `Local/`, `Local/Programs/` or `Roaming/`. Each leaf must appear in `folders` and match the product ID ignoring spaces, hyphens, underscores and case. A change requires fresh approval. [How protection works](../rust/README.md)
+
 [JSON schema](schema.json) · [Full example](entries/wave-browser.json)

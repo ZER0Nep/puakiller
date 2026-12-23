@@ -20,7 +20,8 @@ class Watcher(unittest.TestCase):
             p=patch.object(w,name)
             self.addCleanup(p.stop)
             setattr(self,name,p.start())
-        sign = patch.object(w.signing, "prepare", return_value=(b"{}", b"signed", b"signed-v2", 2000000000))
+        sign = patch.object(w.signing, "prepare", return_value=(b"{}", b"signed", b"signed-v2",
+                                                                b"signed-v3", 2000000000))
         self.prepare = sign.start()
         self.addCleanup(sign.stop)
         self.snapshot.return_value=("base","old")
@@ -65,7 +66,7 @@ class Watcher(unittest.TestCase):
         self.snapshot.return_value=("main","old")
         w.tick(self.settings,"watch")
         self.publish.assert_called_once_with("generated","old","2.1.1",self.root)
-        self.update_catalog.assert_called_with("main",b"{}",b"signed",b"signed-v2")
+        self.update_catalog.assert_called_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3")
         with patch.object(w,"latest",lambda:"generated"), patch.object(w.time,"time",return_value=2000000000+15*86400):
             self.snapshot.return_value=("generated","old")
             w.tick(self.settings,"watch")
@@ -73,12 +74,13 @@ class Watcher(unittest.TestCase):
         self.publish.assert_called_once()
         self.assertEqual(self.prepare.call_count,2)
 
-    def test_existing_v1_state_receives_v2_even_without_new_entries(self):
-        w.save({"head":"main","entries":"old","release":"2.1.3","next_patch":4,"signed_at":2000000000})
+    def test_existing_v2_state_receives_v3_even_without_new_entries(self):
+        w.save({"head":"main","entries":"old","release":"2.1.4","next_patch":5,"signed_at":2000000000,
+                "signed_format":w.signing.FORMAT_V2})
         self.snapshot.return_value=("main","old")
         with patch.object(w.time,"time",return_value=2000000030):
             w.tick(self.settings,"watch")
-            self.update_catalog.assert_called_once_with("main",b"{}",b"signed",b"signed-v2")
+            self.update_catalog.assert_called_once_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3")
             with patch.object(w,"latest",lambda:"generated"):
                 w.tick(self.settings,"watch")
         self.snapshot.assert_called_once()
@@ -110,18 +112,18 @@ class SourcePins(unittest.TestCase):
                     w.snapshot(cfg)
 
 class Publication(unittest.TestCase):
-    def test_both_signed_feeds_in_one_nonforced_commit(self):
+    def test_all_signed_feeds_in_one_nonforced_commit(self):
         head, base, tree, commit = (c*40 for c in "abcd")
         with (patch.object(w, "git", side_effect=[b"", base.encode()]),
               patch.object(w, "run", return_value=b"0"*40), patch.object(w, "api") as api):
             api.side_effect = [{"sha": tree}, {"sha": commit}, {}]
-            self.assertEqual(w.update_catalog(head, b"full", b"legacy", b"current"), commit)
+            self.assertEqual(w.update_catalog(head, b"full", b"legacy", b"v2", b"current"), commit)
             create, publish, advance = [call.args for call in api.call_args_list]
             self.assertEqual(create[:2], ("git/trees", "POST"))
             self.assertEqual(create[2]["base_tree"], base)
             self.assertEqual({e["path"]: e["content"] for e in create[2]["tree"]},
                              {"library/catalog.json": "full", "library/signed.json": "legacy",
-                              "library/signed-v2.json": "current"})
+                              "library/signed-v2.json": "v2", "library/signed-v3.json": "current"})
             self.assertEqual(publish[:2], ("git/commits", "POST"))
             self.assertEqual((publish[2]["parents"], publish[2]["tree"]), ([head], tree))
             self.assertEqual(advance, ("git/refs/heads/main", "PATCH", {"sha": commit, "force": False}))

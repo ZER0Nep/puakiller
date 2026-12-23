@@ -8,7 +8,7 @@
   "properties": {
     "id": {
       "description": "Stable ID matching the filename without .json",
-      "$ref": "#/$defs/literal",
+      "anyOf": [{ "$ref": "#/$defs/literal" }, { "const": "wps-office" }],
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
@@ -21,7 +21,6 @@
     "names": {
       "description": "Exact display names in Windows Installed apps",
       "type": "array",
-      "items": { "$ref": "#/$defs/literal" },
       "maxItems": 32,
       "uniqueItems": true,
       "default": []
@@ -58,6 +57,16 @@
       "description": "Restrict hash matches to this executable basename",
       "$ref": "#/$defs/executable",
       "pattern": "^[^/]+$"
+    },
+    "harden": {
+      "description": "Optional approved reinstall protection under AppData. Each leaf must match an entry in folders and the product ID. The Rust validator checks those relationships and excludes shared directories.",
+      "type": "array",
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/path",
+        "pattern": "^(?:Local/(?:Programs/)?|Roaming/)[A-Za-z0-9][A-Za-z0-9 _-]{2,62}[A-Za-z0-9]$"
+      }
     },
     "authenticode": {
       "description": "Detection only. Require an exact EXE filename and the signer's certificate common name.",
@@ -105,11 +114,30 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "id": { "enum": ["pdf-prime", "manualz-pdf"] } } },
+      "if": { "required": ["harden"], "properties": { "harden": { "minItems": 1 } } },
       "then": {
-        "required": ["folders", "authenticode"],
+        "$ref": "#/$defs/hasHashes",
+        "required": ["folders"],
+        "properties": { "folders": { "minItems": 1 }, "authenticode": false }
+      }
+    },
+    {
+      "if": { "properties": { "id": { "enum": ["pdf-prime", "manualz-pdf", "wps-office"] } } },
+      "then": {
         "oneOf": [
           {
+            "required": ["names"],
+            "properties": {
+              "id": { "const": "wps-office" },
+              "label": { "const": "WPS Office (Kingsoft)" },
+              "names": { "const": ["WPS Office", "Kingsoft Office"] },
+              "authenticode": false, "hashFilename": false,
+              "folders": { "maxItems": 0 }, "markers": { "maxItems": 0 },
+              "hashes": { "maxItems": 0 }, "harden": { "maxItems": 0 }
+            }
+          },
+          {
+            "required": ["folders", "authenticode"],
             "properties": {
               "id": { "const": "pdf-prime" },
               "label": { "const": "PDFPrime" },
@@ -118,6 +146,7 @@
             }
           },
           {
+            "required": ["folders", "authenticode"],
             "properties": {
               "id": { "const": "manualz-pdf" },
               "label": { "const": "ManualzPDF" },
@@ -130,6 +159,7 @@
       "else": {
         "properties": {
           "label": { "$ref": "#/$defs/literal" },
+          "names": { "items": { "$ref": "#/$defs/literal" } },
           "folders": { "items": { "$ref": "#/$defs/path" } },
           "authenticode": {
             "properties": {

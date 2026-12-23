@@ -26,6 +26,7 @@ ENTRY = re.compile(r"library/entries/[a-z0-9]+(?:-[a-z0-9]+)*\.json")
 CATALOG = "library/catalog.json"
 SIGNED = "library/signed.json"
 SIGNED_V2 = "library/signed-v2.json"
+SIGNED_V3 = "library/signed-v3.json"
 
 def require(ok, reason):
     if not ok:
@@ -123,8 +124,8 @@ def build(config, work, head, version):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def update_catalog(head, lib, signed, signed_v2):
-    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2}
+def update_catalog(head, lib, signed, signed_v2, signed_v3):
+    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3}
     current = {}
     for item in git("ls-tree", "-z", head, *files).split(b"\0"):
         if item:
@@ -179,7 +180,9 @@ def publish(head, entries, version, out):
                 "- **puakiller-l.exe** uses the included library offline.\n"
                 "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
-                "Other matches are logged for review.\n\n"+marker
+                "Other matches, including Authenticode-only detections, are logged for review. "
+                "Under SYSTEM, an approved hardening rule can protect a missing AppData folder "
+                "after removal. Existing folders are left alone.\n\n"+marker
         })
     rid = release["id"]
     require(release["draft"] and isinstance(rid,int),"expected draft")
@@ -211,7 +214,7 @@ def tick(config, mode):
     state = json.loads(path.read_bytes()) if path.exists() else None
     if mode=="watch":
         require(state is not None, "restore the release and signing state before starting")
-        if (state.get("signed_format")==signing.FORMAT_V2
+        if (state.get("signed_format")==signing.FORMAT_V3
                 and state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
                 and latest()==state["head"]):
             return
@@ -220,10 +223,10 @@ def tick(config, mode):
     require(mode in ("watch", "test"), "unsupported mode")
     if mode=="watch" and entries==state["entries"] and state.get("signed_at") and (
             json.loads(ledger.read_bytes())["entries"] == entries):
-        lib, signed, signed_v2, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
+        *files, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
         require(latest()==head, "main changed during catalog check")
-        head = update_catalog(head, lib, signed, signed_v2)
-        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V2})
+        head = update_catalog(head, *files)
+        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V3})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -235,12 +238,12 @@ def tick(config, mode):
             print("Build verified. No GitHub writes.")
             return
         require(latest()==head, "main changed during build, retrying on the next tick")
-        lib, signed, signed_v2, issued = signing.prepare(ledger, config, state, head, entries,
-                                                       (out/"catalog.json").read_bytes(), git, api, REMOTE)
-        head = update_catalog(head, lib, signed, signed_v2)
+        *files, issued = signing.prepare(ledger, config, state, head, entries,
+                                        (out/"catalog.json").read_bytes(), git, api, REMOTE)
+        head = update_catalog(head, *files)
         publish(head,entries,version,out)
         save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,
-              "signed_at":issued,"signed_format":signing.FORMAT_V2})
+              "signed_at":issued,"signed_format":signing.FORMAT_V3})
         print("Published",version,entries)
 
 def main():

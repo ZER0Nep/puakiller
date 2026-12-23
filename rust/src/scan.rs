@@ -76,6 +76,20 @@ impl<'a> Index<'a> {
                 && filename_matches(base, path)
         })
     }
+    // Both the entire active rule and the removed file's hash must be
+    // covered by the same review. Legacy hash approvals grant no ACL rights.
+    #[cfg(any(windows, test))]
+    pub(crate) fn hardening(&self, id: &str, hash: &str) -> &[String] {
+        self.active
+            .iter()
+            .find(|r| {
+                r.id == id
+                    && !r.harden.is_empty()
+                    && r.hashes.iter().any(|h| h == hash)
+                    && self.reviewed.contains(r)
+            })
+            .map_or(&[], |r| r.harden.as_slice())
+    }
 }
 fn filename_matches(rule: &Rule, path: &Path) -> bool {
     rule.hash_filename.as_deref().is_none_or(|name| {
@@ -129,7 +143,7 @@ fn redirect(m: &fs::Metadata) -> Option<&'static str> {
 // Compare the opened object with the requested path before reading any bytes.
 // A junction swap between discovery and open must not redirect a SYSTEM scan.
 #[cfg(windows)]
-fn verify_location(f: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn verify_location(f: &File, path: &Path) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -839,13 +853,32 @@ mod tests {
             "OneStart plugin",
             "PDFView",
             "PDFPrime",
-            "WPS Office",
+            "WPS",
+            "WPS Office Tools",
+            "Kingsoft",
             "Kingsoft Antivirus",
             "Shift",
         ] {
             assert!(r.registered(s).is_none());
         }
         assert!(Hit::installed("OneLaunch").candidate().is_none());
+    }
+    #[test]
+    fn kingsoft_office_is_registration_only() {
+        let active = rules();
+        let index = Index::new(&active);
+        for name in ["WPS Office", "kingsoft office"] {
+            let r = index.registered(name).unwrap();
+            assert_eq!(r.id, "wps-office");
+            assert!(Hit::registered(r).candidate().is_none());
+            assert!(r.hashes.is_empty() && r.harden.is_empty());
+            let mut bad = r.clone();
+            bad.hashes.push("a".repeat(64));
+            assert!(bad.validate().is_err());
+            let mut bad = r.clone();
+            bad.names.push("Kingsoft Antivirus".into());
+            assert!(bad.validate().is_err());
+        }
     }
     #[test]
     fn a_path_or_live_hash_cannot_authorize_deletion() {
@@ -980,6 +1013,32 @@ mod tests {
         assert_eq!(hit.candidate(), Some((path.as_path(), hash.as_str())));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn previous_hash_approval_never_grants_new_hardening() {
+        let r = rules().into_iter().find(|r| r.id == "one-launch").unwrap();
+        let hash = &r.hashes[0];
+        let mut changed = r.clone();
+        changed.harden = vec!["Local/OneLaunch".into()];
+        let active = [changed.clone()];
+        let old = Index::build(&active, vec![r.clone()]);
+        assert!(old.hardening(&r.id, hash).is_empty());
+        assert!(
+            Index::build(&active, vec![])
+                .hardening(&r.id, hash)
+                .is_empty()
+        );
+        let approved = Index::fixture(&active);
+        assert!(approved.hardening(&r.id, "different").is_empty());
+        assert_eq!(approved.hardening(&r.id, hash), ["Local/OneLaunch"]);
+        let mut edited = changed;
+        edited.source.push_str("?amended");
+        assert!(
+            Index::build(&active, vec![edited])
+                .hardening(&r.id, hash)
+                .is_empty()
+        );
+    }
+
     #[test]
     fn approvals_are_bound_to_product_and_path() {
         let trusted = crate::catalog::approvals();

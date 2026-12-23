@@ -9,9 +9,8 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::Path;
 use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
 
-// The v1 projection and full v2 catalog intentionally have different digests
-// at the same sequence. Never let one edition overwrite the other's history.
-const NAME: &str = "catalog-v2.checkpoint";
+// Each signed projection has its own digest at the same sequence.
+const NAME: &str = "catalog-v3.checkpoint";
 const MAGIC: &[u8; 24] = b"PUA-Killer checkpoint v1";
 const SIZE: usize = 128;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;

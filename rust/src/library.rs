@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_BYTES: usize = 256 * 1024;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Authenticode {
     pub filename: String,
@@ -22,7 +22,7 @@ fn signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Authentico
         .map_err(D::Error::custom)
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
@@ -47,6 +47,8 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub authenticode: Option<Authenticode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harden: Vec<String>,
     pub source: String,
 }
 
@@ -116,10 +118,95 @@ fn evidence(s: &str) -> bool {
             .all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
+// A contributor can request only an application-specific leaf, never an
+// arbitrary ACL, a profile root, a shared directory or an executable path.
+pub(crate) fn hardening_target(relative: &str) -> Option<&str> {
+    let leaf = relative
+        .strip_prefix("Local/Programs/")
+        .or_else(|| relative.strip_prefix("Local/"))
+        .or_else(|| relative.strip_prefix("Roaming/"))?;
+    if !(4..=64).contains(&leaf.len())
+        || !literal(leaf)
+        || !leaf
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b" -_".contains(&c))
+        || !leaf.as_bytes().last()?.is_ascii_alphanumeric()
+    {
+        return None;
+    }
+    let key = product_key(leaf);
+    if key.len() < 4
+        || matches!(
+            key.as_str(),
+            "microsoft"
+                | "windows"
+                | "programs"
+                | "packages"
+                | "temp"
+                | "temporary"
+                | "appdata"
+                | "local"
+                | "locallow"
+                | "roaming"
+                | "applicationdata"
+                | "startmenu"
+                | "startup"
+                | "system32"
+                | "system"
+                | "cache"
+                | "fonts"
+                | "google"
+                | "mozilla"
+                | "microsoftedge"
+                | "microsoftoffice"
+                | "puakiller"
+        )
+    {
+        return None;
+    }
+    Some(leaf)
+}
+
+fn product_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 impl Rule {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !evidence(&self.source) {
             return Err("an HTTPS evidence URL is required");
+        }
+        // Office inventory only. Shared vendor components and the unrelated
+        // antivirus are outside the scope of this exact display-name rule.
+        if self.id == "wps-office" {
+            if self.label == "WPS Office (Kingsoft)"
+                && self.names == ["WPS Office", "Kingsoft Office"]
+                && self.folders.is_empty()
+                && self.markers.is_empty()
+                && self.hashes.is_empty()
+                && self.hash_filename.is_none()
+                && self.authenticode.is_none()
+                && self.harden.is_empty()
+            {
+                return Ok(());
+            }
+            return Err("WPS Office is limited to exact installed-app names");
+        }
+        if !self.harden.is_empty()
+            && (self.hashes.is_empty()
+                || self.authenticode.is_some()
+                || !unique(&self.harden, 3, |p| {
+                    hardening_target(p).is_some_and(|leaf| {
+                        self.folders.iter().any(|d| d == leaf)
+                            && product_key(leaf) == product_key(&self.id)
+                    })
+                }))
+        {
+            return Err("hardening requires hashes and up to three exact product AppData paths");
         }
         if let Some(a) = &self.authenticode {
             if !self.hashes.is_empty()
@@ -258,6 +345,47 @@ impl Library {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hardening_is_scoped_to_the_hashed_product() {
+        let mut r: Rule =
+            serde_json::from_slice(include_bytes!("../../library/entries/one-launch.json"))
+                .unwrap();
+        for root in ["Local", "Local/Programs", "Roaming"] {
+            r.harden.push(format!("{root}/OneLaunch"));
+        }
+        r.validate().unwrap();
+        let mut unhashed = r.clone();
+        unhashed.hashes.clear();
+        assert!(unhashed.validate().is_err());
+        r.harden.push("Local/OneLaunch".into());
+        assert!(r.validate().is_err());
+        for bad in [
+            "Local",
+            "Roaming/",
+            "Local/Programs",
+            "Local/Windows",
+            "Local/Microsoft",
+            "Local/Programs/Other",
+            "Roaming/OneLaunch/foo",
+            "Local/../OneLaunch",
+            "Local/OneLaunch.",
+            "Local/OneLaunch.exe",
+            "Local/OneLaunch:File",
+            "Local/*",
+            "Local/OneLaunch ",
+            r"Local\OneLaunch",
+            "C:/OneLaunch",
+            "//server/OneLaunch",
+            "Local/CON",
+            "Local/PUA-Killer",
+        ] {
+            r.harden = vec![bad.into()];
+            assert!(r.validate().is_err(), "{bad}");
+        }
+        r.folders.push("Other".into());
+        r.harden = vec!["Local/Other".to_string()];
+        assert!(r.validate().is_err());
+    }
     #[test]
     fn protected_pdf_rules_require_the_original_scope_and_signature() {
         for entry in [

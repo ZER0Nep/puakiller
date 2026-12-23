@@ -9,6 +9,10 @@ Only confirmed EXEs with approved hashes are **permanently deleted**. Name match
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
 
+From v2.1.5, SYSTEM can apply a reviewed [harden](../library/README.md) list after removing a confirmed EXE in that profile. Each missing target gets an empty directory with a protected Windows ACL. Users can read it. Administrators and SYSTEM retain full control. Existing paths and parent permissions stay untouched. An account with sufficient rights on the parent can still replace the directory. Removing the rule stops future protection and leaves existing directories in place.
+
+Check `ACL CREATED`, `ACL UNCHANGED` or `ACL FAILED` in the same log. The online version needs approval of the exact rule. Offline protection requires the same rule in [approved.json](approved.json).
+
 | Run as | Profiles scanned | Logs |
 | --- | --- | --- |
 | User or admin | Yours | `%LOCALAPPDATA%\PUA-Killer\Logs` |
@@ -33,7 +37,7 @@ From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 docker build -t pua-builder:1.100.1 rust/build
 mkdir -p rust/.cargo-cache rust/target
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.4 pua-builder:1.100.1 python3 build/release.py
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.5 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 

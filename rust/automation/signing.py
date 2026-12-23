@@ -11,11 +11,13 @@ from reviews import approved_by_owner
 
 FORMAT = "puakiller-library-v1"
 FORMAT_V2 = "puakiller-library-v2"
+FORMAT_V3 = "puakiller-library-v3"
+FORMATS = {FORMAT: "envelope", FORMAT_V2: "envelope_v2", FORMAT_V3: "envelope_v3"}
 DAY = 86400
 LIFETIME = 30 * DAY
 REFRESH = 14 * DAY
 OWNER = 83472500
-SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source")
+SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source", "harden")
 
 
 def require(ok, message):
@@ -35,22 +37,37 @@ def credential(public_hex):
     return key
 
 
-def legacy_catalog(catalog):
-    # Older readers reject unknown fields. Omit the entire detection rule,
-    # never just its Authenticode requirement.
-    entries = [e for e in catalog["entries"] if "authenticode" not in e]
+def project(catalog, version):
+    # Older readers reject unknown fields. Hardening is a separate action,
+    # but Authenticode is a detection condition so v1 omits the entire rule.
+    require(version in FORMATS, "unknown catalog format")
+    if version == FORMAT_V3:
+        return catalog
+    entries = [{k: v for k, v in e.items() if k != "harden"} for e in catalog["entries"]
+               if e["id"] != "wps-office" and (version != FORMAT or "authenticode" not in e)]
     require(entries, "empty legacy catalog")
     return {**catalog, "entries": entries}
 
 
-def encode(private, catalog, approved, sequence, now, version=FORMAT):
-    require(version in (FORMAT, FORMAT_V2), "unknown catalog format")
+def validate(catalog, approved, version):
+    require(version in FORMATS, "unknown catalog format")
     for rule in catalog["entries"]:
+        if rule["id"] == "wps-office":
+            require(version == FORMAT_V3 and not rule.get("hashes") and not rule.get("harden"),
+                    "WPS Office is a v3 inventory-only rule")
         if "authenticode" in rule:
-            require(version == FORMAT_V2 and isinstance(rule["authenticode"], dict)
+            require(version != FORMAT and isinstance(rule["authenticode"], dict)
                     and not rule.get("hashes"), "invalid detection-only Authenticode rule")
+        if "harden" in rule:
+            require(version == FORMAT_V3 and rule.get("hashes")
+                    and isinstance(rule["harden"], list) and rule["harden"],
+                    "hardening requires a v3 hash rule")
     ids = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
     require(set(approved) <= ids, "cannot approve a missing or hashless product")
+
+
+def encode(private, catalog, approved, sequence, now, version=FORMAT):
+    validate(catalog, approved, version)
     payload = compact({"format": version, "sequence": sequence, "issued": now,
                        "expires": now + LIFETIME, "catalog": catalog, "approved": sorted(approved)})
     signature = private.sign(payload.encode())
@@ -66,20 +83,26 @@ def previous(path, public_hex):
     record = json.loads(path.read_bytes())
     public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_hex))
 
-    def verified(key, version):
+    feeds = {}
+    for version, key in FORMATS.items():
+        if key not in record:
+            continue
         envelope = json.loads(record[key])
         public.verify(bytes.fromhex(envelope["signature"]), envelope["payload"].encode())
         data = json.loads(envelope["payload"])
         require(data["format"] == version and data["sequence"] > 0, "invalid saved catalog")
-        return data
+        validate(data["catalog"], data["approved"], version)
+        feeds[version] = data
+    require(feeds and list(feeds) == list(FORMATS)[:len(feeds)], "incomplete signing ledger")
+    full = feeds[next(reversed(feeds))]
+    for version, data in feeds.items():
+        require(data == {**full, "format": version, "catalog": project(full["catalog"], version)},
+                "saved catalogs disagree")
+    return record, full
 
-    legacy = verified("envelope", FORMAT)
-    if "envelope_v2" not in record:
-        return record, legacy
-    data = verified("envelope_v2", FORMAT_V2)
-    require(legacy == {**data, "format": FORMAT, "catalog": legacy_catalog(data["catalog"])},
-            "saved catalogs disagree")
-    return record, data
+
+def same_scope(rule, approved):
+    return all(rule.get(k) == approved.get(k) for k in SCOPE)
 
 
 def seed(catalog, baseline):
@@ -88,8 +111,8 @@ def seed(catalog, baseline):
     result = set()
     for approved in baseline["entries"]:
         rule = rules.get(approved["id"])
-        require(rule and "authenticode" not in rule and rule.get("hashes")
-                and all(rule.get(k) == approved.get(k) for k in SCOPE),
+        require(rule and "authenticode" not in rule and "harden" not in rule
+                and rule.get("hashes") and same_scope(rule, approved),
                 "approval scope differs from the original release")
         result.add(rule["id"])
     return result
@@ -155,44 +178,49 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
             "embedded key differs from configured key")
     old = previous(path, pub)
     now = int(time.time())
+    record = {"head": head, "entries": entries}
     if not old:
-        require(state.get("release") == "2.1.0" and entries == state["entries"] == cfg["baseline"],
+        require(state.get("release") == "2.1.0" and "signed_format" not in state
+                and entries == state["entries"] == cfg["baseline"],
                 "missing signing ledger outside first migration")
         catalog = json.loads(raw)
         allowed = seed(catalog, json.loads(git("show", head + ":rust/approved.json")))
         sequence = 1
     else:
-        record, last = old
-        require(state.get("signed_format") != FORMAT_V2 or "envelope_v2" in record,
-                "missing v2 signing ledger")
+        saved, last = old
+        require(FORMATS.get(state.get("signed_format", FORMAT)) in saved,
+                "missing or downgraded signing ledger")
         require(now + 300 >= last["issued"], "signing clock moved backwards")
         sequence = last["sequence"] + 1
-        if entries == record["entries"]:
+        if entries == saved["entries"]:
             catalog = last["catalog"]
             if raw is not None:
                 require(catalog == json.loads(raw), "catalog changed without a source change")
             allowed = set(last["approved"])
             if now < last["issued"] + REFRESH:
-                # Upgrade a v1-only ledger without invalidating existing
-                # checkpoints. A retry of either feed reuses both signatures.
-                if "envelope_v2" not in record:
-                    record["envelope_v2"] = encode(credential(pub), catalog, allowed,
-                                                   last["sequence"], last["issued"], FORMAT_V2)
-                    persist(path, record)
-                return ((compact(catalog) + "\n").encode(), record["envelope"].encode(),
-                        record["envelope_v2"].encode(), last["issued"])
+                # Preserve all previously published bytes and checkpoints.
+                record, sequence, now = saved, last["sequence"], last["issued"]
         else:
             require(raw is not None, "a library edit requires a validated build")
             catalog = json.loads(raw)
-            parent = state["head"] if state["entries"] == record["entries"] else record["head"]
-            allowed = reviewed(git, api, remote, parent, head, catalog, last["approved"])
+            parent = state["head"] if state["entries"] == saved["entries"] else saved["head"]
+            # Compare the full signed scope before checking Git blob history.
+            # Legacy projections cannot authorize a new hardening action.
+            current = {e["id"]: e for e in catalog["entries"]}
+            carried = [e["id"] for e in last["catalog"]["entries"] if e["id"] in last["approved"]
+                       and e["id"] in current and same_scope(current[e["id"]], e)]
+            allowed = reviewed(git, api, remote, parent, head, catalog, carried)
     public_data = (compact(catalog) + "\n").encode()
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
-    private = credential(pub)
-    envelope_v2 = encode(private, catalog, allowed, sequence, now, FORMAT_V2)
-    envelope = encode(private, legacy_catalog(catalog), allowed, sequence, now)
-    # Reserve the exact signed bytes before any network writes. Retries reuse
-    # these bytes, even after a crash between the catalog and release steps.
-    persist(path, {"head": head, "entries": entries, "envelope": envelope, "envelope_v2": envelope_v2})
-    print(f"Signed sequence {sequence}, {len(catalog['entries'])} rules, {len(allowed)} reviewed products.")
-    return public_data, envelope.encode(), envelope_v2.encode(), now
+    missing = [v for v, key in FORMATS.items() if key not in record]
+    if missing:
+        validate(catalog, allowed, FORMAT_V3)
+        private = credential(pub)
+        for version in missing:
+            record[FORMATS[version]] = encode(private, project(catalog, version), allowed,
+                                              sequence, now, version)
+        # Reserve all signatures before any network writes. A retry after a
+        # crash or a format upgrade reuses every existing signed byte.
+        persist(path, record)
+        print(f"Signed sequence {sequence}, {len(catalog['entries'])} rules, {len(allowed)} reviewed products.")
+    return public_data, *(record[k].encode() for k in FORMATS.values()), now

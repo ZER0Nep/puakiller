@@ -8,6 +8,8 @@ mod checkpoint;
 mod cleanup;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod hardening;
 #[cfg(any(windows, test))]
 mod library;
 #[cfg(any(windows, test))]

@@ -52,6 +52,8 @@ struct Totals {
 #[derive(Default)]
 pub struct Report {
     pub scope: String,
+    // Set only from an already validated ProfileList record.
+    pub home: Option<PathBuf>,
     pub notes: Vec<String>,
     pub hits: Vec<Hit>,
     pub skipped: usize,
@@ -134,6 +136,25 @@ impl Run {
     // One coordinator writes the log. At most two independent approvals are
     // outstanding, and both must be on disk before either file can be touched.
     pub fn process(&mut self, reports: &[Report], workers: usize) -> io::Result<()> {
+        self.process_inner(reports, workers, None, crate::hardening::protect)
+    }
+
+    pub fn process_profiles(
+        &mut self,
+        reports: &[Report],
+        workers: usize,
+        index: &scan::Index<'_>,
+    ) -> io::Result<()> {
+        self.process_inner(reports, workers, Some(index), crate::hardening::protect)
+    }
+
+    fn process_inner(
+        &mut self,
+        reports: &[Report],
+        workers: usize,
+        index: Option<&scan::Index<'_>>,
+        mut protect: impl FnMut(&Path, &str) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let mut totals: Vec<_> = reports
             .iter()
             .map(|r| Totals {
@@ -179,6 +200,7 @@ impl Run {
             }
         }
         let limit = workers.clamp(1, 2);
+        let mut attempted = HashSet::new();
         for batch in jobs.chunks(limit) {
             for job in batch {
                 self.note(&format!("PENDING | {}", job.description))?;
@@ -195,6 +217,30 @@ impl Run {
                         self.products_with_removals
                             .insert(job.product_id.to_owned());
                         self.note(&format!("REMOVED | {description} | retries={retries}"))?;
+                        if let (Some(index), Some(home)) =
+                            (index, reports[job.owner].home.as_deref())
+                            && job.path.starts_with(home)
+                        {
+                            for relative in index.hardening(job.product_id, job.hash) {
+                                if !attempted.insert((job.owner, relative)) {
+                                    continue;
+                                }
+                                let path = home.join("AppData").join(relative.replace('/', "\\"));
+                                let target = format!("{} | {}", job.product_id, path.display());
+                                self.note(&format!("ACL PENDING | {target}"))?;
+                                self.log.sync_data()?;
+                                match protect(home, relative) {
+                                    Ok(true) => self.note(&format!("ACL CREATED | {target}"))?,
+                                    Ok(false) => self.note(&format!(
+                                        "ACL UNCHANGED | {target} | existing path or missing parent"
+                                    ))?,
+                                    Err(e) => {
+                                        counts.failed += 1;
+                                        self.note(&format!("ACL FAILED | {target} | {e}"))?;
+                                    }
+                                }
+                            }
+                        }
                     }
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                         counts.skipped += 1;
@@ -504,6 +550,49 @@ mod tests {
             2,
         )
     }
+    #[test]
+    fn only_a_confirmed_removal_in_the_approved_profile_requests_hardening() {
+        let root = fixture("acl");
+        let home = root.join("profile");
+        fs::create_dir(&home).unwrap();
+        let path = home.join("setup.exe");
+        let other = home.join("other.exe");
+        let changed = home.join("changed.exe");
+        for p in [&path, &other, &changed] {
+            fs::write(p, pe()).unwrap();
+        }
+        let mut rules = sample_rules(&path);
+        let rule = rules.iter_mut().find(|r| r.label == "OneBrowser").unwrap();
+        rule.harden = vec!["Local/OneBrowser".into()];
+        rule.validate().unwrap();
+        let index = scan::Index::fixture(&rules);
+        let (hits, _) = scan::installers(&index, &home, 1).unwrap();
+        fs::write(&changed, b"changed").unwrap();
+        let mut run = Run::start(&root).unwrap();
+        let mut calls = Vec::new();
+        let reports = [Report {
+            home: Some(home.clone()),
+            scope: "fixture".into(),
+            hits,
+            ..Default::default()
+        }];
+        run.process_inner(&reports, 2, Some(&index), |p, relative| {
+            assert!(p == home && (!path.exists() || !other.exists()));
+            calls.push(relative.to_owned());
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(calls, ["Local/OneBrowser"]);
+        assert!(changed.exists());
+        let text = log_of(&root);
+        assert!(text.find("REMOVED |").unwrap() < text.find("ACL PENDING").unwrap());
+        assert_eq!(text.matches("ACL CREATED").count(), 1);
+        run.process_inner(&reports, 1, Some(&index), |_, _| panic!("no file removed"))
+            .unwrap();
+        drop(run);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn deletes_only_verified_exes_and_preserves_everything_else() {
         let root = fixture("ordinary");

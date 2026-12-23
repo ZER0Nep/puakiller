@@ -188,6 +188,7 @@ type ProfileEntry = io::Result<(String, PathBuf)>;
 fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report {
     let mut report = Report {
         scope: home.display().to_string(),
+        home: Some(home.to_path_buf()),
         ..Default::default()
     };
     // Only consult hives already loaded by Windows. Files are scanned
@@ -278,7 +279,7 @@ fn all_profiles(mut log: Run, index: &Index<'_>, profiles: Vec<ProfileEntry>) ->
         let reports = crate::work::map(batch, workers, |(sid, home)| {
             profile(index, sid, home, per_profile)
         });
-        log.process(&reports, workers)?;
+        log.process_profiles(&reports, workers, index)?;
     }
     let scanned = homes.len();
     if scanned == 0 && unavailable == 0 {

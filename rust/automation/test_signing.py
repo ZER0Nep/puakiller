@@ -65,6 +65,19 @@ def reviewed_merge(commit, changes, owner=83472500):
 
 
 class ApprovalGate(unittest.TestCase):
+    def test_wps_inventory_never_enters_legacy_feeds_or_approvals(self):
+        office = {"id":"wps-office", "label":"WPS Office (Kingsoft)",
+                  "names":["WPS Office", "Kingsoft Office"], "source":"https://www.wps.com/about-us/"}
+        full = catalog(rule("example"), office)
+        for version in (s.FORMAT, s.FORMAT_V2):
+            self.assertEqual(s.project(full, version), catalog(rule("example")))
+        s.validate(full, {"example"}, s.FORMAT_V3)
+        with self.assertRaises(RuntimeError):
+            s.validate(full, {"wps-office"}, s.FORMAT_V3)
+        office["hashes"] = ["a"*64]
+        with self.assertRaises(RuntimeError):
+            s.validate(full, set(), s.FORMAT_V3)
+
     def test_seed_only_exact_scopes(self):
         entry = rule("viewer")
         entry["hashFilename"] = "Viewer.exe"
@@ -73,7 +86,7 @@ class ApprovalGate(unittest.TestCase):
         self.assertEqual(s.seed(catalog(entry, rule("other", "2")), baseline), {"viewer"})
         for field, value in (("id", "other"), ("label", "Other"), ("folders", ["Other"]),
                              ("hashes", ["2"*64]), ("hashes", []), ("hashFilename", "Other.exe"),
-                             ("source", "https://example.org/other")):
+                             ("source", "https://example.org/other"), ("harden", ["Local/Viewer"])):
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 s.seed(catalog(entry | {field: value}), baseline)
 
@@ -157,27 +170,40 @@ class SignedLedger(unittest.TestCase):
             with self.subTest(app=app), self.assertRaises(RuntimeError):
                 s.encode(self.key, catalog(rule("no-hash", None)), {app}, 9, NOW)
 
-    def test_authenticode_is_eligible_for_detection_only_in_v2(self):
+    def test_authenticode_is_eligible_for_detection_only(self):
         for rule_, approvals, version in (
                 (PDF, set(), s.FORMAT), (PDF, {"pdf-prime"}, s.FORMAT_V2),
                 (PDF | {"hashes": ["1"*64]}, set(), s.FORMAT_V2),
-                (PDF | {"authenticode": None}, set(), s.FORMAT_V2)):
+                (PDF | {"authenticode": None}, set(), s.FORMAT_V2),
+                (PDF, {"pdf-prime"}, s.FORMAT_V3),
+                (PDF | {"harden": ["Local/PDFPrime"]}, set(), s.FORMAT_V3)):
             with self.subTest(rule=rule_, approvals=approvals, version=version), self.assertRaises(RuntimeError):
                 s.encode(self.key, catalog(rule_, rule("viewer")), approvals, 9, NOW, version)
         with self.assertRaises(RuntimeError):
-            s.legacy_catalog(catalog(PDF))
+            s.project(catalog(PDF), s.FORMAT)
+
+    def test_hardening_requires_a_hash_in_v3(self):
+        harden = {"harden": ["Local/Viewer"]}
+        for entry, version in ((rule("viewer") | harden, s.FORMAT),
+                               (rule("viewer") | harden, s.FORMAT_V2),
+                               (rule("viewer", None) | harden, s.FORMAT_V3),
+                               (rule("viewer") | {"harden": []}, s.FORMAT_V3),
+                               (rule("viewer") | {"harden": "Local/Viewer"}, s.FORMAT_V3)):
+            with self.subTest(entry=entry, version=version), self.assertRaises(RuntimeError):
+                s.encode(self.key, catalog(entry), set(), 8, NOW, version)
 
     def test_refresh_clock_and_exact_replay(self):
         with self.assertRaises(RuntimeError):
             self.prepare(NOW - 301)
         self.assertEqual(s.REFRESH, 14*86400)
-        raw, data, v2, issued = self.prepare(NOW + s.REFRESH - 1)
+        raw, data, v2, v3, issued = self.prepare(NOW + s.REFRESH - 1)
         self.assertEqual((json.loads(raw), data, issued), (self.lib, self.envelope.encode(), NOW))
         self.assertEqual(v2, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V2).encode())
-        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, issued))
+        self.assertEqual(v3, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
+        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, v3, issued))
         self.credential.assert_called_once_with(self.pub)
         self.credential.reset_mock()
-        _, renewed, renewed_v2, issued = self.prepare(NOW + s.REFRESH)
+        _, renewed, renewed_v2, renewed_v3, issued = self.prepare(NOW + s.REFRESH)
         self.assertEqual(issued, NOW + s.REFRESH)
         self.assertNotEqual(data, renewed)
         record, payload = s.previous(self.path, self.pub)
@@ -185,10 +211,11 @@ class SignedLedger(unittest.TestCase):
         self.assertEqual(payload["catalog"], self.lib)
         self.assertEqual(record["envelope"].encode(), renewed)
         self.assertEqual(record["envelope_v2"].encode(), renewed_v2)
-        self.assertEqual(self.prepare(issued + 5)[1:3], (renewed, renewed_v2))
+        self.assertEqual(record["envelope_v3"].encode(), renewed_v3)
+        self.assertEqual(self.prepare(issued + 5)[1:4], (renewed, renewed_v2, renewed_v3))
         self.credential.assert_called_once_with(self.pub)
 
-    def test_v1_to_v2_preserves_existing_approvals_and_exact_retry(self):
+    def test_v1_to_v3_preserves_existing_approvals_and_exact_retry(self):
         updated = catalog(PDF, *self.lib["entries"])
         before = {"viewer": OLD, "reader": OTHER}
         trees = history({HEAD: {**before, "pdf-prime": NEW}, BASE: before})
@@ -202,7 +229,8 @@ class SignedLedger(unittest.TestCase):
             first = s.prepare(self.path, self.cfg, self.state, HEAD, EDIT, raw, git, self.fail, "fixture")
         self.assertEqual(first, (
             raw, s.encode(self.key, self.lib, {"viewer"}, 9, NOW + 1).encode(),
-            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V2).encode(), NOW + 1))
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V2).encode(),
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V3).encode(), NOW + 1))
         self.assertEqual(self.prepare(NOW + 60, EDIT, updated), first)
         self.credential.assert_called_once_with(self.pub)
         renewed = self.prepare(NOW + 1 + s.REFRESH, EDIT)
@@ -225,6 +253,65 @@ class SignedLedger(unittest.TestCase):
             self.prepare(NOW + 1)
         self.credential.assert_not_called()
 
+    def install_v2(self):
+        full = catalog(PDF, *self.lib["entries"])
+        self.state["signed_format"] = s.FORMAT_V2
+        self.record["envelope_v2"] = s.encode(self.key, full, {"viewer"}, 8, NOW, s.FORMAT_V2)
+        self.path.write_text(json.dumps(self.record))
+        return full
+
+    def test_v2_upgrade_reuses_both_feeds_and_rejects_downgrade(self):
+        full = self.install_v2()
+        files = self.prepare(NOW + 30)
+        self.assertEqual((json.loads(files[0]), files[1], files[2], files[-1]), (
+            full, self.envelope.encode(), self.record["envelope_v2"].encode(), NOW))
+        self.assertEqual(files[3], s.encode(self.key, full, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
+        self.assertEqual(self.prepare(NOW + 60), files)
+        self.state["signed_format"] = s.FORMAT_V3
+        complete = json.loads(self.path.read_bytes())
+        for field in ("envelope", "envelope_v2", "envelope_v3"):
+            self.path.write_text(json.dumps({k: v for k, v in complete.items() if k != field}))
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                self.prepare(NOW + 90)
+        self.credential.assert_called_once_with(self.pub)
+
+    def test_only_exact_review_can_add_or_amend_hardening(self):
+        v2 = self.install_v2()
+        old = {"pdf-prime": OTHER, "viewer": OLD, "reader": OTHER}
+        def edit(harden, blob, reviewed_blob, tree=EDIT):
+            entry = rule("viewer") | {"harden": harden}
+            new = catalog(PDF, entry, rule("reader", "2"))
+            raw = (s.compact(new) + "\n").encode()
+            trees = history({HEAD: {**old, "viewer": blob}, BASE: old})
+            routes = reviewed_merge(HEAD, {"viewer": reviewed_blob}) if reviewed_blob else {
+                f"commits/{HEAD}/pulls": []}
+            def git(command, *args):
+                if command == "show":
+                    self.assertEqual(args, (HEAD + ":rust/catalog-key.hex",))
+                    return self.pub.encode()
+                return trees(command, *args)
+            with patch.object(s.time, "time", return_value=NOW + 1):
+                return s.prepare(self.path, self.cfg, self.state, HEAD, tree, raw, git,
+                                 lambda path: routes[path.split("?")[0]], "fixture")
+
+        # A v2 approval covers the old hash. Even unchanged blob metadata
+        # cannot carry it into a newly introduced hardening scope.
+        for blob, reviewed_blob, approved in ((OLD, None, []), (NEW, None, []), (NEW, OLD, []),
+                                               (NEW, NEW, ["viewer"])):
+            self.path.write_text(json.dumps(self.record))
+            files = edit(["Local/Viewer"], blob, reviewed_blob)
+            self.assertEqual(self.prepare(NOW + 20, EDIT, json.loads(files[0])), files)
+            feeds = [json.loads(json.loads(f)["payload"]) for f in files[1:4]]
+            self.assertEqual([f["catalog"] for f in feeds], [self.lib, v2, json.loads(files[0])])
+            self.assertTrue(all(f["approved"] == approved and f["sequence"] == 9 for f in feeds))
+        # Amend only the hardening array after the accepted v3 revision.
+        self.state["signed_format"] = s.FORMAT_V3
+        self.state.update(entries=EDIT, head=BASE)
+        old["viewer"] = NEW
+        edit(["Roaming/Viewer"], OTHER, NEW, tree=TREE)
+        _, refreshed = s.previous(self.path, self.pub)
+        self.assertEqual((refreshed["approved"], refreshed["sequence"]), ([], 10))
+
     def test_build_sign_and_retry_without_advancing_twice(self):
         updated = catalog(rule("viewer", "3"), rule("reader", "2"))
         with patch.object(s, "reviewed", return_value={"reader"}) as gate:
@@ -232,7 +319,7 @@ class SignedLedger(unittest.TestCase):
             # Publication interrupted before watcher state was saved.
             self.assertEqual(self.prepare(NOW + 120, EDIT, updated), first)
             gate.assert_called_once()
-            self.assertEqual(gate.call_args.args[3:], (BASE, HEAD, updated, ["viewer"]))
+            self.assertEqual(gate.call_args.args[3:], (BASE, HEAD, updated, []))
         self.credential.assert_called_once_with(self.pub)
         _, signed = s.previous(self.path, self.pub)
         self.assertEqual((signed["sequence"], signed["approved"]), (9, ["reader"]))

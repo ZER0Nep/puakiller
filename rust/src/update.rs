@@ -43,7 +43,7 @@ fn request(started: Instant) -> Option<Vec<u8>> {
         let req = Handle::open(WinHttpOpenRequest(
             conn.0,
             w!("GET"),
-            w!("/TOTH-INC/puakiller/main/library/signed-v2.json"),
+            w!("/TOTH-INC/puakiller/main/library/signed-v3.json"),
             None,
             None,
             null(),
