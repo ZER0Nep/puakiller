@@ -301,17 +301,8 @@ fn registrations(
             let Ok(name) = app.get_value::<String, _>("DisplayName") else {
                 continue;
             };
-            let product = if office && wps::office_name(&name) {
-                Some("wps-office")
-            } else {
-                index
-                    .policies()
-                    .find(|r| {
-                        r.cleanup.as_ref().is_some_and(|c| c.verify_uninstall)
-                            && r.names.iter().any(|n| name.trim().eq_ignore_ascii_case(n))
-                    })
-                    .map(|r| r.id.as_str())
-            };
+            let publisher = app.get_value::<String, _>("Publisher").unwrap_or_default();
+            let product = index.residual(&name, &publisher, scope == "machine", office);
             if let Some(id) = product
                 && seen.insert(name.clone())
             {
@@ -363,13 +354,37 @@ pub(crate) fn verify_profile(
     home: &Path,
     office: bool,
 ) -> io::Result<()> {
-    if !office && index.policies().next().is_none() {
+    if !office && !index.verify_registry() && index.policies().next().is_none() {
         return Ok(());
     }
-    if let Ok(hive) = RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ) {
-        registrations(log, index, &hive, &home.display().to_string(), office)?;
+    let scope = home.display().to_string();
+    match crate::hive::profile(sid, home) {
+        Ok(crate::hive::Profile::Live(hive)) => registrations(log, index, &hive, &scope, office)?,
+        Ok(crate::hive::Profile::Offline(records)) => {
+            let mut seen = HashSet::new();
+            for (name, publisher) in records {
+                if let Some(id) = index.residual(&name, &publisher, false, office)
+                    && seen.insert(id.clone())
+                {
+                    log.note(&format!(
+                        "VERIFY | {scope} | {id} | offline registration remains | {name}"
+                    ))?;
+                }
+            }
+        }
+        Err(e) => log.note(&format!("VERIFY | {scope} | registry unavailable | {e}"))?,
     }
     Ok(())
+}
+
+pub(crate) fn verify_current(log: &mut Run, index: &scan::Index<'_>) -> io::Result<()> {
+    registrations(
+        log,
+        index,
+        &RegKey::predef(HKEY_CURRENT_USER),
+        "current user",
+        false,
+    )
 }
 
 #[cfg(test)]

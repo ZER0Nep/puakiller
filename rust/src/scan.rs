@@ -46,7 +46,11 @@ impl<'a> Index<'a> {
             if let Some(a) = &rule.authenticode {
                 signed_files.insert(a.filename.to_ascii_lowercase(), i);
             }
-            for name in &rule.names {
+            for name in rule
+                .registry
+                .as_ref()
+                .map_or(&rule.names, |r| &r.uninstall_names)
+            {
                 names
                     .entry(name.to_ascii_lowercase())
                     .or_insert((i, NameMatch::Exact));
@@ -112,9 +116,60 @@ impl<'a> Index<'a> {
     pub fn registered(&self, name: &str) -> Option<&'a Rule> {
         self.lookup(name).map(|(rule, _)| rule)
     }
+    #[cfg(test)]
     pub(crate) fn registration(&self, name: &str) -> Option<Hit> {
         let (rule, kind) = self.lookup(name)?;
         Some(Hit::display(rule, kind))
+    }
+    #[cfg(windows)]
+    pub(crate) fn installed(&self, name: &str, publisher: &str, machine: bool) -> Option<Hit> {
+        let office = crate::wps::office_name(name);
+        let canonical = if !office {
+            name
+        } else if name.trim().to_ascii_lowercase().starts_with("kingsoft") {
+            "Kingsoft Office"
+        } else {
+            "WPS Office"
+        };
+        let (rule, kind) = self.lookup(canonical)?;
+        if office && rule.id != "wps-office"
+            || rule
+                .registry
+                .as_ref()
+                .is_some_and(|r| !r.applies(machine, publisher))
+        {
+            return None;
+        }
+        Some(Hit::display(rule, kind))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn verify_registry(&self) -> bool {
+        self.active
+            .iter()
+            .any(|r| r.registry.as_ref().is_some_and(|v| v.verify_uninstall))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn residual(
+        &self,
+        name: &str,
+        publisher: &str,
+        machine: bool,
+        office: bool,
+    ) -> Option<String> {
+        let hit = self.installed(name, publisher, machine)?;
+        let rule = self.active.iter().find(|r| r.id == hit.product_id)?;
+        let verify = rule.registry.as_ref().map_or_else(
+            || {
+                (office && rule.id == "wps-office")
+                    || self
+                        .policy(&rule.id)
+                        .is_some_and(|r| r.cleanup.as_ref().is_some_and(|c| c.verify_uninstall))
+            },
+            |r| r.verify_uninstall,
+        );
+        verify.then_some(hit.product_id)
     }
     fn signed_rule(&self, path: &Path) -> Option<&'a Rule> {
         let filename = path.file_name()?.to_str()?;

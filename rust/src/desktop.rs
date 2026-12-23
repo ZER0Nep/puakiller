@@ -64,11 +64,14 @@ fn registrations(
             let Ok(name) = key.get_value::<String, _>("DisplayName") else {
                 continue;
             };
-            let office = crate::wps::office_name(&name);
+            let publisher = key.get_value::<String, _>("Publisher").unwrap_or_default();
+            let Some(hit) = index.installed(&name, &publisher, hive == "HKLM") else {
+                continue;
+            };
+            let office = hit.product_id == "wps-office";
             if office
                 && custom_wps
                 && let Some(home) = report.home.clone()
-                && let Ok(publisher) = key.get_value::<String, _>("Publisher")
                 && crate::wps::is_wps(&name, &publisher)
                 && let Ok(location) = key.get_value::<String, _>("InstallLocation")
             {
@@ -78,9 +81,7 @@ fn registrations(
                 // The vendor uninstall path logs its own results.
                 continue;
             }
-            if let Some(hit) = index.registration(if office { "WPS Office" } else { &name })
-                && !report.hits.iter().any(|h| h.label == hit.label)
-            {
+            if !report.hits.iter().any(|h| h.label == hit.label) {
                 if office && hive != "HKLM" {
                     report
                         .notes
@@ -223,27 +224,33 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
         home: Some(home.to_owned()),
         ..Default::default()
     };
-    // Only consult hives already loaded by Windows. Files are scanned
-    // independently, including for users currently signed out.
-    match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ | KEY_WOW64_64KEY) {
-        Ok(hive) => {
-            registrations(
-                &hive,
-                &format!(r"HKU\{sid}"),
-                index,
-                &mut report,
-                false,
-                wps,
-            );
+    match crate::hive::profile(sid, home) {
+        Ok(crate::hive::Profile::Live(hive)) => registrations(
+            &hive,
+            &format!(r"HKU\{sid}"),
+            index,
+            &mut report,
+            false,
+            wps,
+        ),
+        Ok(crate::hive::Profile::Offline(records)) => {
+            report.notes.push(format!(
+                "REGISTRY | offline NTUSER.DAT | {} registrations",
+                records.len()
+            ));
+            for (name, publisher) in records {
+                if let Some(hit) = index.installed(&name, &publisher, false)
+                    && !report.hits.iter().any(|h| h.product_id == hit.product_id)
+                {
+                    report.hits.push(hit);
+                }
+            }
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            report
-                .notes
-                .push("REGISTRY | user hive offline | scanning profile files".into());
-        }
-        Err(e) => {
-            skip(&mut report, format_args!(r"HKU\{sid}"), e);
-        }
+        Err(e) => skip(
+            &mut report,
+            format_args!(r"HKU\{sid} or {}\NTUSER.DAT", home.display()),
+            e,
+        ),
     }
     if wps {
         crate::wps_profile::inspect(home, &mut report);
@@ -488,12 +495,12 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         report.scope = "machine registrations and signed applications".into();
         log.process(&[report], workers)?;
         if wps {
-            crate::wps::uninstall(&mut log, &machine_roots)?;
+            crate::wps::uninstall(&mut log, &machine_roots, &index)?;
         }
         if trusted {
             crate::wps_msi::reviewed(&mut log, &index, &machine_roots)?;
         }
-        if wps || index.policies().next().is_some() {
+        if wps || index.verify_registry() || index.policies().next().is_some() {
             crate::post::verify_machine(&mut log, &index)?;
         }
         return all_profiles(log, &index, profiles, wps);
@@ -501,7 +508,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     report.scope = "current profile".into();
     let owner = policy == WpsPolicy::CurrentUser;
     // A failed WPS uninstall must not prevent the rest of the profile scan.
-    if owner && let Err(e) = crate::wps::uninstall_current(&mut log, &base) {
+    if owner && let Err(e) = crate::wps::uninstall_current(&mut log, &base, &index) {
         log.uninstall_result(Err(e))?;
     }
     registrations(
@@ -526,6 +533,9 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         workers,
     );
     log.process(&[report], workers)?;
+    if index.verify_registry() {
+        crate::post::verify_current(&mut log, &index)?;
+    }
     log.finish(index.rule_count(), 1, 0)
 }
 
@@ -782,7 +792,7 @@ mod tests {
             "PROFILES | scanned=3 | skipped=1",
             debug.as_str(),
             "products_found=1 | products_with_removals=1",
-            "DONE | removed=6 | review=0 | skipped=1 | failed=0",
+            "DONE | removed=6 | review=0 | skipped=4 | failed=0",
         ] {
             assert!(text.contains(needle), "{needle}");
         }

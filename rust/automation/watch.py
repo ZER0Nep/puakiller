@@ -29,6 +29,7 @@ SIGNED_V2 = "library/signed-v2.json"
 SIGNED_V3 = "library/signed-v3.json"
 SIGNED_V4 = "library/signed-v4.json"
 SIGNED_V6 = "library/signed-v6.json"
+SIGNED_V7 = "library/signed-v7.json"
 SIGNED_V5 = "library/signed-v5.json"
 
 def require(ok, reason):
@@ -133,14 +134,14 @@ def compile_bundle(config, work, version, count):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def offline_input(ledger, config, entries, raw, signed_v6):
+def offline_input(ledger, config, entries, raw, signed_v7):
     # The local signing ledger authenticates the exact reviewed snapshot. Never
     # take approval IDs from the checkout, a webhook or a PR-supplied list.
     verified = signing.previous(ledger, config["catalog_key"])
     require(verified is not None, "missing local signing ledger")
     record, payload = verified
-    require(record["entries"] == entries and payload["format"] == signing.FORMAT_V6
-            and record["envelope_v6"].encode() == signed_v6, "unexpected approval snapshot")
+    require(record["entries"] == entries and payload["format"] == signing.FORMAT_V7
+            and record["envelope_v7"].encode() == signed_v7, "unexpected approval snapshot")
     require((signing.compact(payload["catalog"]) + "\n").encode() == raw,
             "approval catalog does not match the tested release")
     now = int(time.time())
@@ -156,10 +157,10 @@ def offline_input(ledger, config, entries, raw, signed_v6):
     return (json.dumps({"schema": 1, "entries": rows}, ensure_ascii=False, indent=2)+"\n").encode()
 
 
-def align_offline(out, config, version, entries, ledger, raw, signed_v6):
+def align_offline(out, config, version, entries, ledger, raw, signed_v7):
     # Only replace the data input in this disposable Docker build tree. Neither
     # executable can be published until the final artifacts match the ledger.
-    approved = offline_input(ledger, config, entries, raw, signed_v6)
+    approved = offline_input(ledger, config, entries, raw, signed_v7)
     work = out.parents[2]
     require(out == work/"rust/target/bundle" and out.resolve() == out
             and (out/"catalog.json").read_bytes() == raw, "unexpected build workspace")
@@ -177,8 +178,8 @@ def align_offline(out, config, version, entries, ledger, raw, signed_v6):
     print("Verified offline approval parity:", len(json.loads(approved)["entries"]), "reviewed rules.")
 
 
-def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4, signed_v5, signed_v6):
-    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4, SIGNED_V5:signed_v5, SIGNED_V6:signed_v6}
+def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4, signed_v5, signed_v6, signed_v7):
+    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4, SIGNED_V5:signed_v5, SIGNED_V6:signed_v6, SIGNED_V7:signed_v7}
     current = {}
     for item in git("ls-tree", "-z", head, *files).split(b"\0"):
         if item:
@@ -232,9 +233,9 @@ def publish(head, entries, version, out):
             "body":"Windows x64. Both builds are unsigned. Compare the downloads against SHA256SUMS.txt.\n\n"
                 "- **puakiller-l.exe** uses the included library offline.\n"
                 "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
-                "v2.1.13 adds reviewed cleanup options, including verified per-profile temporary installers, empty product directories and orphaned Start Menu links. Older readers omit rules requiring these options. The offline EXE embeds the same reviewed rules as the signed online "
+                "From v2.1.14, JSON rules can filter installed apps by name, publisher and registration scope. SYSTEM also reads offline user registrations. Registry matches alone cannot authorize deletion. Update the online EXE once for v7 rules. The offline EXE embeds the same reviewed rules as the signed online "
                 "library at release time. [Contribute one JSON file](https://github.com/TOTH-INC/puakiller/tree/"
-                +tag+"/library). No Rust edit needed for supported rules.\\n\\n"
+                +tag+"/library). No Rust edit needed for supported rules.\n\n"
                 "**A normal launch automatically attempts to uninstall classic WPS Office for the current user.** "
                 "Close WPS first. This requires a non-elevated owner and a verified quiet uninstaller. "
                 "Both EXEs run without arguments. "
@@ -286,7 +287,7 @@ def tick(config, mode):
         # snapshot() still checks the exact pinned Rust and entry point trees.
         # Successful publication increments next_patch, consuming the request.
         engine_release = config.get("engine_release") == "2.1."+str(state["next_patch"])
-        if (not engine_release and state.get("signed_format")==signing.FORMAT_V6
+        if (not engine_release and state.get("signed_format")==signing.FORMAT_V7
                 and state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
                 and latest()==state["head"]):
             return
@@ -298,7 +299,7 @@ def tick(config, mode):
         *files, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
         require(latest()==head, "main changed during catalog check")
         head = update_catalog(head, *files)
-        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V6})
+        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V7})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -317,7 +318,7 @@ def tick(config, mode):
         head = update_catalog(head, *files)
         publish(head,entries,version,out)
         save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,
-              "signed_at":issued,"signed_format":signing.FORMAT_V6})
+              "signed_at":issued,"signed_format":signing.FORMAT_V7})
         print("Published",version,entries)
 
 def main():

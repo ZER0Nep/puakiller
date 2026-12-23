@@ -11,9 +11,9 @@ Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) ch
 
 ### Reviewed cleanup
 
-v2.1.13 reads [v6 rules](../library/README.md#reviewed-cleanup-in-v2113). A normal launch opens no window. Only SYSTEM scans every local profile. An elevated administrator is a different Windows identity. The per-user WPS vendor uninstall runs only for a non-elevated owner.
+v2.1.14 reads [v7 registry rules](../library/README.md#registry-checks-in-v2114) and [reviewed cleanup rules](../library/README.md#reviewed-cleanup-in-v2113). A normal launch opens no window. Only SYSTEM scans every local profile. An elevated administrator is a different Windows identity. The per-user WPS vendor uninstall runs only for a non-elevated owner.
 
-After verified removals, SYSTEM checks supported Start Menu links and empty product folders before enforcing ACLs. It reports remaining installed-app entries in loaded hives, WPS Explorer open commands and WPS printer registrations. Settings, shared components, documents and WPS Cloud Files are preserved. Missing registrations alone do not prove a full uninstall.
+After verified removals, SYSTEM checks supported Start Menu links and empty product folders before enforcing ACLs. It reports remaining installed-app entries, WPS Explorer open commands in loaded hives and WPS printer registrations. Settings, shared components, documents and WPS Cloud Files are preserved. Missing registrations alone do not prove a full uninstall.
 
 ### Rule conditions in v2.1.8
 
@@ -48,7 +48,9 @@ Debug output is on by default. Launch without arguments for normal cleanup. Both
 
 `DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
 
-SYSTEM scans for EXEs in each registered profile’s local Desktop, Documents, Downloads, Music, Pictures and Videos folders, including subfolders. Other runs check top-level Downloads. Both check listed AppData locations. Only Authenticode rules also check their listed paths in Program Files and Program Files (x86). Only loaded registry hives are checked.
+SYSTEM scans for EXEs in each registered profile’s local Desktop, Documents, Downloads, Music, Pictures and Videos folders, including subfolders. Other runs check top-level Downloads. Both check listed AppData locations. Only Authenticode rules also check their listed paths in Program Files and Program Files (x86).
+
+SYSTEM uses the loaded HKU hive when available. Otherwise it reads only the installed-app names and publishers in the native and WOW6432Node Uninstall branches of the local profile’s NTUSER.DAT. It never mounts the hive or runs commands from it. Missing, inaccessible, inconsistent and over-limit hives are logged. Profile file scanning continues. Offline checks are bounded to 32 MiB of cell data and 120,000 cell reads per pass.
 
 A `SKIPPED` line gives the path and reason. If Windows cannot list a directory, the directory is the last known path. Temporary locks get two retries. Links, junctions and offline placeholders stay untouched. Default English and French media links in Documents do not count as skips when their hidden and system attributes and exact targets match the profile’s media folders.
 

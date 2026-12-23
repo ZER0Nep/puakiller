@@ -21,7 +21,7 @@ class Watcher(unittest.TestCase):
             self.addCleanup(p.stop)
             setattr(self,name,p.start())
         sign = patch.object(w.signing, "prepare", return_value=(b"{}", b"signed", b"signed-v2",
-                                                                b"signed-v3", b"signed-v4",b"signed-v5",b"signed-v6", 2000000000))
+                                                                b"signed-v3", b"signed-v4",b"signed-v5",b"signed-v6",b"signed-v7", 2000000000))
         self.prepare = sign.start()
         self.addCleanup(sign.stop)
         self.snapshot.return_value=("base","old")
@@ -34,7 +34,7 @@ class Watcher(unittest.TestCase):
 
     def test_pinned_engine_update_retries_and_publishes_only_once(self):
         state={"head":"main","entries":"old","release":"2.1.7","next_patch":8,
-               "signed_at":2000000000,"signed_format":w.signing.FORMAT_V6}
+               "signed_at":2000000000,"signed_format":w.signing.FORMAT_V7}
         w.save(state)
         self.snapshot.return_value=("main","old")
         self.settings["engine_release"]="2.1.7"
@@ -99,7 +99,7 @@ class Watcher(unittest.TestCase):
         self.snapshot.return_value=("main","old")
         w.tick(self.settings,"watch")
         self.publish.assert_called_once_with("generated","old","2.1.1",self.root)
-        self.update_catalog.assert_called_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3",b"signed-v4",b"signed-v5",b"signed-v6")
+        self.update_catalog.assert_called_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3",b"signed-v4",b"signed-v5",b"signed-v6",b"signed-v7")
         with patch.object(w,"latest",lambda:"generated"), patch.object(w.time,"time",return_value=2000000000+15*86400):
             self.snapshot.return_value=("generated","old")
             w.tick(self.settings,"watch")
@@ -113,7 +113,7 @@ class Watcher(unittest.TestCase):
         self.snapshot.return_value=("main","old")
         with patch.object(w.time,"time",return_value=2000000030):
             w.tick(self.settings,"watch")
-            self.update_catalog.assert_called_once_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3",b"signed-v4",b"signed-v5",b"signed-v6")
+            self.update_catalog.assert_called_once_with("main",b"{}",b"signed",b"signed-v2",b"signed-v3",b"signed-v4",b"signed-v5",b"signed-v6",b"signed-v7")
             with patch.object(w,"latest",lambda:"generated"):
                 w.tick(self.settings,"watch")
         self.snapshot.assert_called_once()
@@ -150,14 +150,14 @@ class Publication(unittest.TestCase):
         with (patch.object(w, "git", side_effect=[b"", base.encode()]),
               patch.object(w, "run", return_value=b"0"*40), patch.object(w, "api") as api):
             api.side_effect = [{"sha": tree}, {"sha": commit}, {}]
-            self.assertEqual(w.update_catalog(head, b"full", b"legacy", b"v2", b"v3", b"v4", b"v5", b"current"), commit)
+            self.assertEqual(w.update_catalog(head, b"full", b"legacy", b"v2", b"v3", b"v4", b"v5", b"v6", b"current"), commit)
             create, publish, advance = [call.args for call in api.call_args_list]
             self.assertEqual(create[:2], ("git/trees", "POST"))
             self.assertEqual(create[2]["base_tree"], base)
             self.assertEqual({e["path"]: e["content"] for e in create[2]["tree"]},
                              {"library/catalog.json": "full", "library/signed.json": "legacy",
                               "library/signed-v2.json": "v2", "library/signed-v3.json": "v3",
-                              "library/signed-v4.json": "v4", "library/signed-v5.json": "v5", "library/signed-v6.json": "current"})
+                              "library/signed-v4.json": "v4", "library/signed-v5.json": "v5", "library/signed-v6.json": "v6", "library/signed-v7.json": "current"})
             self.assertEqual(publish[:2], ("git/commits", "POST"))
             self.assertEqual((publish[2]["parents"], publish[2]["tree"]), ([head], tree))
             self.assertEqual(advance, ("git/refs/heads/main", "PATCH", {"sha": commit, "force": False}))

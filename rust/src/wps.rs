@@ -212,11 +212,21 @@ fn confirm_version_gone(dir: &std::path::Path) -> io::Result<()> {
     }
 }
 
-fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf], scope: Scope) -> io::Result<String> {
+fn attempt(
+    reg: &RegKey,
+    subkey: &str,
+    roots: &[PathBuf],
+    scope: Scope,
+    index: &crate::scan::Index<'_>,
+) -> io::Result<String> {
     let key = reg.open_subkey_with_flags(subkey, KEY_READ)?;
     let name: String = key.get_value("DisplayName")?;
     let publisher: String = key.get_value("Publisher")?;
-    if !is_wps(&name, &publisher) {
+    if !is_wps(&name, &publisher)
+        || index
+            .installed(&name, &publisher, scope == Scope::Machine)
+            .is_none()
+    {
         return Err(io::Error::other("WPS product and publisher not verified"));
     }
     editors_closed()?;
@@ -247,22 +257,35 @@ fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf], scope: Scope) -> io::R
     }
 }
 
-pub(crate) fn uninstall(log: &mut Run, roots: &[PathBuf]) -> io::Result<()> {
+pub(crate) fn uninstall(
+    log: &mut Run,
+    roots: &[PathBuf],
+    index: &crate::scan::Index<'_>,
+) -> io::Result<()> {
     if !session::system()? {
         return Err(io::Error::other("WPS policy requires SYSTEM"));
     }
-    registered(log, roots, Scope::Machine)
+    registered(log, roots, Scope::Machine, index)
 }
 
-pub(crate) fn uninstall_current(log: &mut Run, local: &std::path::Path) -> io::Result<()> {
+pub(crate) fn uninstall_current(
+    log: &mut Run,
+    local: &std::path::Path,
+    index: &crate::scan::Index<'_>,
+) -> io::Result<()> {
     session::require_standard_user()?;
     if !session::fixed_disk(local) {
         return Err(io::Error::other("WPS uninstall requires local AppData"));
     }
-    registered(log, &[local.to_owned()], Scope::Owner)
+    registered(log, &[local.to_owned()], Scope::Owner, index)
 }
 
-fn registered(log: &mut Run, roots: &[PathBuf], scope: Scope) -> io::Result<()> {
+fn registered(
+    log: &mut Run,
+    roots: &[PathBuf],
+    scope: Scope,
+    index: &crate::scan::Index<'_>,
+) -> io::Result<()> {
     let (hive, label) = match scope {
         Scope::Machine => (HKEY_LOCAL_MACHINE, "HKLM"),
         Scope::Owner => (HKEY_CURRENT_USER, "HKCU"),
@@ -292,13 +315,21 @@ fn registered(log: &mut Run, roots: &[PathBuf], scope: Scope) -> io::Result<()> 
             let Ok(name) = key.get_value::<String, _>("DisplayName") else {
                 continue;
             };
-            if !office_name(&name) {
+            if !office_name(&name)
+                || index
+                    .installed(
+                        &name,
+                        &key.get_value::<String, _>("Publisher").unwrap_or_default(),
+                        scope == Scope::Machine,
+                    )
+                    .is_none()
+            {
                 continue;
             }
             drop(key);
             found = true;
             log.pending(&format!("UNINSTALL CHECK | {name} | {label} {bits}-bit"))?;
-            log.uninstall_result(attempt(&reg, &sub, roots, scope))?;
+            log.uninstall_result(attempt(&reg, &sub, roots, scope, index))?;
         }
     }
     if !found && scope == Scope::Owner {

@@ -234,15 +234,15 @@ class SignedLedger(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.prepare(NOW - 301)
         self.assertEqual(s.REFRESH, 14*86400)
-        raw, data, v2, v3, v4, v5, v6, issued = self.prepare(NOW + s.REFRESH - 1)
+        raw, data, v2, v3, v4, v5, v6, v7, issued = self.prepare(NOW + s.REFRESH - 1)
         self.assertEqual((json.loads(raw), data, issued), (self.lib, self.envelope.encode(), NOW))
         self.assertEqual(v2, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V2).encode())
         self.assertEqual(v3, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
         self.assertEqual(v4, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V4).encode())
-        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, v3, v4, v5, v6, issued))
+        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, v3, v4, v5, v6, v7, issued))
         self.credential.assert_called_once_with(self.pub)
         self.credential.reset_mock()
-        _, renewed, renewed_v2, renewed_v3, renewed_v4, renewed_v5, renewed_v6, issued = self.prepare(NOW + s.REFRESH)
+        _, renewed, renewed_v2, renewed_v3, renewed_v4, renewed_v5, renewed_v6, renewed_v7, issued = self.prepare(NOW + s.REFRESH)
         self.assertEqual(issued, NOW + s.REFRESH)
         self.assertNotEqual(data, renewed)
         record, payload = s.previous(self.path, self.pub)
@@ -251,7 +251,7 @@ class SignedLedger(unittest.TestCase):
         self.assertEqual(record["envelope"].encode(), renewed)
         self.assertEqual(record["envelope_v2"].encode(), renewed_v2)
         self.assertEqual(record["envelope_v3"].encode(), renewed_v3)
-        self.assertEqual(self.prepare(issued + 5)[1:7], (renewed, renewed_v2, renewed_v3, renewed_v4, renewed_v5, renewed_v6))
+        self.assertEqual(self.prepare(issued + 5)[1:8], (renewed, renewed_v2, renewed_v3, renewed_v4, renewed_v5, renewed_v6, renewed_v7))
         self.credential.assert_called_once_with(self.pub)
 
     def test_v1_to_v3_preserves_existing_approvals_and_exact_retry(self):
@@ -272,7 +272,8 @@ class SignedLedger(unittest.TestCase):
             s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V3).encode(),
             s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V4).encode(),
             s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V5).encode(),
-            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V6).encode(), NOW + 1))
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V6).encode(),
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V7).encode(), NOW + 1))
         self.assertEqual(self.prepare(NOW + 60, EDIT, updated), first)
         self.credential.assert_called_once_with(self.pub)
         renewed = self.prepare(NOW + 1 + s.REFRESH, EDIT)
@@ -309,9 +310,9 @@ class SignedLedger(unittest.TestCase):
             full, self.envelope.encode(), self.record["envelope_v2"].encode(), NOW))
         self.assertEqual(files[3], s.encode(self.key, full, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
         self.assertEqual(self.prepare(NOW + 60), files)
-        self.state["signed_format"] = s.FORMAT_V6
+        self.state["signed_format"] = s.FORMAT_V7
         complete = json.loads(self.path.read_bytes())
-        for field in ("envelope", "envelope_v2", "envelope_v3", "envelope_v4", "envelope_v5","envelope_v6"):
+        for field in ("envelope", "envelope_v2", "envelope_v3", "envelope_v4", "envelope_v5","envelope_v6","envelope_v7"):
             self.path.write_text(json.dumps({k: v for k, v in complete.items() if k != field}))
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 self.prepare(NOW + 90)
@@ -351,7 +352,7 @@ class SignedLedger(unittest.TestCase):
             self.assertEqual(projected["catalog"],catalog(keep))
             self.assertEqual(projected["approved"],[])
         _, live=s.previous(self.path,self.pub)
-        self.assertEqual((live["catalog"],live["approved"],live["format"]),(update,["viewer"],s.FORMAT_V6))
+        self.assertEqual((live["catalog"],live["approved"],live["format"]),(update,["viewer"],s.FORMAT_V7))
         self.assertEqual(self.prepare(NOW+2,EDIT,update),files)
 
     def test_cleanup_is_v6_only_and_cannot_inherit_approval(self):
@@ -363,7 +364,7 @@ class SignedLedger(unittest.TestCase):
         full=catalog(new|{"cleanup":opts},rule("reader","2"))
         self.assertFalse(s.same_scope(new,full["entries"][0]))
         s.validate(full, {"viewer"}, s.FORMAT_V6)
-        for v in list(s.FORMATS)[:-1]:
+        for v in list(s.FORMATS)[:-2]:
             projected=s.project(full,v)
             self.assertEqual(projected,catalog(rule("reader","2")))
             self.assertFalse(s.projected_approvals(projected,{"viewer"}))
@@ -371,6 +372,21 @@ class SignedLedger(unittest.TestCase):
         for change in ({"retryCount":5},{"command":"invalid"},{"scanTemp":False},{"installers":[]}):
             with self.assertRaises(RuntimeError):
                 s.validate(catalog(new|{"cleanup":opts|change}),{"viewer"},s.FORMAT_V6)
+
+    def test_registry_filter_never_lost_on_legacy_or_review(self):
+        old=rule("viewer")
+        reg=dict(uninstallNames=["Example Viewer"],publishers=["Example Corp"],scope="user",verifyUninstall=True)
+        full=catalog(old|{"registry":reg},rule("reader","2"))
+        self.assertFalse(s.same_scope(old,full["entries"][0]))
+        s.validate(full, {"viewer"}, s.FORMAT_V7)
+        for v in list(s.FORMATS)[:-1]:
+            projected=s.project(full,v)
+            self.assertEqual(projected,catalog(rule("reader","2")))
+            self.assertFalse(s.projected_approvals(projected,{"viewer"}))
+            with self.assertRaises(RuntimeError): s.validate(full,{"viewer"},v)
+        for bad in [{"path":"test"},{"command":"x"},{"uninstallNames":[]},{"scope":"*"},{"publishers":["*"]}]:
+            with self.assertRaises(RuntimeError):
+                s.validate(catalog(old|{"registry":reg|bad}),{"viewer"},s.FORMAT_V7)
 
     def test_inventory_is_v5_only_and_cannot_be_approved(self):
         full = catalog(*self.lib["entries"], s.INVENTORY)
@@ -389,6 +405,7 @@ class SignedLedger(unittest.TestCase):
         self.install_v2()
         v3=self.prepare(NOW+1)
         record=json.loads(self.path.read_bytes())
+        del record["envelope_v7"]
         del record["envelope_v6"]
         del record["envelope_v5"]
         del record["envelope_v4"]

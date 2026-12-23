@@ -33,6 +33,30 @@ For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) wit
 
 Put one JSON file per rule in [entries](entries/). The engine accepts data only. It rejects scripts and unknown fields.
 
+### Registry checks in v2.1.14
+
+Add a `registry` object to a product in [entries](entries/). See [WPS Office](entries/wps-office.json) for a live example. This fictional entry works on its own.
+
+```json
+{
+  "id": "example-viewer",
+  "label": "Example Viewer",
+  "registry": {
+    "uninstallNames": ["Example Viewer"],
+    "publishers": ["Example Corp"],
+    "scope": "allUsers",
+    "verifyUninstall": true
+  },
+  "source": "https://example.org/viewer"
+}
+```
+
+- Copy exact `DisplayName` and `Publisher` values from the Windows Uninstall registration. Names replace the top-level `names` for registry detection. Existing aliases and regex still work. Matching ignores ASCII case. Omit `publishers` to accept any publisher. A registered publisher is plain text and cannot prove a file's identity.
+- Choose `machine` for HKLM, `user` for individual profiles or `allUsers` for both. Only SYSTEM checks other profiles, including signed-out users. Scope applies to registrations. File scans and ACLs have their own rules.
+- Set `verifyUninstall` to `true` to log remaining matches. Registry matches alone cannot delete files, edit keys or launch commands. Use the reviewed cleanup options below for supported removals.
+
+Update the online EXE to v2.1.14 or later once. Earlier feeds omit products that need the new filters. The offline EXE needs a fresh download for each library update.
+
 ### Reviewed cleanup in v2.1.13
 
 Use one file in [entries](entries/). This **fictional** example shows every option. Replace the sample identities with verified evidence and omit `machineMsi` for non-MSI products. Put the setup and installed EXE hashes in `hashes`, once each.

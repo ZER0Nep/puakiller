@@ -170,6 +170,52 @@ fn cleanup<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Cleanup>, D:
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RegistryScope {
+    AllUsers,
+    Machine,
+    User,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Registry {
+    pub uninstall_names: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "display_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub publishers: Vec<String>,
+    pub scope: RegistryScope,
+    pub verify_uninstall: bool,
+}
+
+pub(crate) fn registry<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Registry>, D::Error> {
+    use serde::de::Error;
+    let raw = <Box<serde_json::value::RawValue>>::deserialize(d)?;
+    if !raw.get().starts_with('{') {
+        return Err(D::Error::custom("expected registry object"));
+    }
+    serde_json::from_str(raw.get())
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
+impl Registry {
+    pub fn applies(&self, machine: bool, publisher: &str) -> bool {
+        (self.scope == RegistryScope::AllUsers || (self.scope == RegistryScope::Machine) == machine)
+            && (self.publishers.is_empty()
+                || self
+                    .publishers
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(publisher.trim())))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
@@ -226,6 +272,12 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub cleanup: Option<Cleanup>,
+    #[serde(
+        default,
+        deserialize_with = "registry",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub registry: Option<Registry>,
     pub source: String,
 }
 
@@ -428,11 +480,41 @@ impl Rule {
         if !evidence(&self.source) {
             return Err("an HTTPS evidence URL is required");
         }
+        if let Some(reg) = &self.registry
+            && (reg.uninstall_names.is_empty()
+                || reg
+                    .uninstall_names
+                    .iter()
+                    .any(|n| self.exclude.iter().any(|e| e.eq_ignore_ascii_case(n)))
+                || !unique(&reg.uninstall_names, 32, |name| match self.id.as_str() {
+                    "wps-office" => matches!(name, "WPS Office" | "Kingsoft Office"),
+                    INVENTORY_ID => name == INVENTORY_NAME,
+                    "manualz-pdf" | "pdf-prime" | "pdf-view" => name == self.label,
+                    _ => display_allowed(name),
+                })
+                || !unique(&reg.publishers, 16, |p| {
+                    (2..=150).contains(&p.len())
+                        && p.as_bytes()[0].is_ascii_alphanumeric()
+                        && p.trim() == p
+                        && p.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b" ._()+,-&".contains(&c))
+                })
+                || self
+                    .cleanup
+                    .as_ref()
+                    .is_some_and(|c| c.verify_uninstall && !reg.verify_uninstall))
+        {
+            return Err("invalid registry name, publisher or verification setting");
+        }
         if let Some(c) = &self.cleanup {
             if let Some(m) = &c.machine_msi
                 && (!c.verify_uninstall
                     || self.names.len() != 1
                     || self.folders.len() != 1
+                    || self.registry.as_ref().is_some_and(|r| {
+                        !r.applies(true, &m.publisher)
+                            || !r.uninstall_names.contains(&self.names[0])
+                    })
                     || !product_code(&m.product_code)
                     || !literal(&m.publisher)
                     || !exe(&m.filename)
@@ -683,6 +765,7 @@ impl Rule {
                 return Err("expected an exact executable filename");
             }
         } else if !display_only
+            && self.registry.is_none()
             && self.names.is_empty()
             && self.markers.is_empty()
             && self.hashes.is_empty()
@@ -739,8 +822,14 @@ impl Library {
             }
             // Legacy variants of the same product can share an exact name.
             // Extended rules must never shadow another rule, even by label.
-            let extended = !r.aliases.is_empty() || r.regex.is_some();
-            for n in r.names.iter().chain(&r.aliases) {
+            let extended = !r.aliases.is_empty() || r.regex.is_some() || r.registry.is_some();
+            for n in r
+                .registry
+                .as_ref()
+                .map_or(&r.names, |v| &v.uninstall_names)
+                .iter()
+                .chain(&r.aliases)
+            {
                 if names
                     .insert(n.to_ascii_lowercase(), (&r.label, extended))
                     .is_some_and(|(label, prior)| prior || extended || label != &r.label)
@@ -977,5 +1066,49 @@ mod tests {
             changed.markers.push("other.exe".into());
             assert!(changed.validate().is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn registry_data_only() {
+        let rule = json!({"id":"example","label":"Example","source":"https://example.org/viewer",
+            "registry":{"uninstallNames":["Example Viewer"],"publishers":["Sample Inc."],"scope":"user","verifyUninstall":true}});
+        let parse =
+            |r| Library::parse(&serde_json::to_vec(&json!({"entries":[r],"schema":1})).unwrap());
+        let lib = parse(rule.clone()).unwrap();
+        let reg = lib.entries[0].registry.as_ref().unwrap();
+        assert!(reg.applies(false, "sample inc."));
+        assert!(!reg.applies(true, "sample inc."));
+        assert!(!reg.applies(false, "Other"));
+        for (k, v) in [
+            ("uninstallNames", json!([])),
+            ("uninstallNames", json!(["Name", "NAME"])),
+            ("uninstallNames", json!(["Kingsoft Antivirus"])),
+            ("publishers", json!(["*"])),
+            ("publishers", json!([])),
+            ("scope", json!("HKLM")),
+            ("verifyUninstall", json!(1)),
+            ("command", json!("x")),
+            ("key", json!("x")),
+        ] {
+            let mut bad = rule.clone();
+            bad["registry"][k] = v;
+            assert!(parse(bad).is_err());
+        }
+        let mut bad = rule.clone();
+        bad["registry"] = json!(null);
+        assert!(parse(bad).is_err());
+        let mut shadow = rule.clone();
+        shadow["id"] = json!("shadow");
+        assert!(
+            Library::parse(
+                &serde_json::to_vec(&json!({"entries":[rule,shadow],"schema":1})).unwrap()
+            )
+            .is_err()
+        );
     }
 }

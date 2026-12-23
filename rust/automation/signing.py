@@ -14,17 +14,18 @@ FORMAT = "puakiller-library-v1"
 FORMAT_V2 = "puakiller-library-v2"
 FORMAT_V3 = "puakiller-library-v3"
 FORMAT_V4 = "puakiller-library-v4"
+FORMAT_V7 = "puakiller-library-v7"
 FORMAT_V6 = "puakiller-library-v6"
 FORMAT_V5 = "puakiller-library-v5"
 INVENTORY = {"id": "kingsoft-antivirus", "label": "Kingsoft Antivirus", "names": ["Kingsoft Antivirus"],
              "source": "https://www.trendmicro.com/vinfo/us/threat-encyclopedia/malware/PUA.Win32.KingSoft.AW"}
 FORMATS = {FORMAT: "envelope", FORMAT_V2: "envelope_v2", FORMAT_V3: "envelope_v3",
-           FORMAT_V4: "envelope_v4", FORMAT_V5: "envelope_v5", FORMAT_V6: "envelope_v6"}
+           FORMAT_V4: "envelope_v4", FORMAT_V5: "envelope_v5", FORMAT_V6: "envelope_v6", FORMAT_V7: "envelope_v7"}
 DAY = 86400
 LIFETIME = 30 * DAY
 REFRESH = 14 * DAY
 OWNER = 83472500
-SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source", "harden", "removeIf", "cleanup")
+SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source", "harden", "removeIf", "cleanup", "registry")
 
 
 def require(ok, message):
@@ -44,10 +45,24 @@ def credential(public_hex):
     return key
 
 
+# Only the pre-existing built-in WPS identity has an equivalent legacy form.
+LEGACY_OFFICE = {'uninstallNames': ['WPS Office', 'Kingsoft Office'], 'publishers': ['WPS SOFTWARE PTE. LTD.', 'Zhuhai Kingsoft Office Software Co., Ltd.', 'Zhuhai Kingsoft Office Software Co.,Ltd', 'Beijing Kingsoft Office Software, Inc.', 'Kingsoft Corp.', 'Kingsoft Office Software Inc.'], 'scope': 'allUsers', 'verifyUninstall': True}
+
+
 def project(catalog, version):
     # Older readers reject unknown fields. Hardening is a separate action,
     # but Authenticode is a detection condition so v1 omits the entire rule.
     require(version in FORMATS, "unknown catalog format")
+    if version == FORMAT_V7:
+        return catalog
+    entries = []
+    for rule in catalog["entries"]:
+        if "registry" not in rule:
+            entries.append(rule)
+        elif rule["id"] == "wps-office" and rule["registry"] == LEGACY_OFFICE:
+            entries.append({k:v for k,v in rule.items() if k != "registry"})
+    require(entries, "empty legacy catalog")
+    catalog = {**catalog, "entries": entries}
     if version == FORMAT_V6:
         return catalog
     # An older reader must never see a hash without its restrictions.
@@ -85,7 +100,7 @@ def projected_approvals(projected, approved):
 
 def validate(catalog, approved, version):
     require(version in FORMATS, "unknown catalog format")
-    require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6) or "detections" not in catalog, "unsupported alert format")
+    require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6, FORMAT_V7) or "detections" not in catalog, "unsupported alert format")
     ids = {e["id"] for e in catalog["entries"]}
     for alert in catalog.get("detections", []):
         require(set(alert) == {"id","label","source","detect"} and alert["id"] not in ids
@@ -95,14 +110,32 @@ def validate(catalog, approved, version):
         ids.add(alert["id"])
     for rule in catalog["entries"]:
         require("detect" not in rule, "alert in executable rules")
+        if "registry" in rule:
+            r = rule["registry"]
+            require(version == FORMAT_V7 and isinstance(r,dict)
+                    and {"uninstallNames","scope","verifyUninstall"} <= set(r)
+                    <= {"uninstallNames","scope","verifyUninstall","publishers"}
+                    and r["scope"] in ("allUsers","machine","user")
+                    and type(r["verifyUninstall"]) is bool, "invalid registry rule")
+            for key, count, size in (("uninstallNames",32,100),("publishers",16,150)):
+                if key not in r:
+                    continue
+                values = r[key]
+                require(isinstance(values,list) and 1 <= len(values) <= count
+                        and all(isinstance(v,str) and 2 <= len(v) <= size and v.strip()==v
+                                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._()+,&-]*",v) for v in values)
+                        and len({v.lower() for v in values}) == len(values),"invalid registry filters")
+            if rule["id"] in (INVENTORY["id"], "wps-office"):
+                require(set(r["uninstallNames"]) <= set(INVENTORY["names"] if rule["id"] == INVENTORY["id"]
+                        else LEGACY_OFFICE["uninstallNames"]), "reserved registry identity")
         if rule["id"] == INVENTORY["id"]:
-            require(version in (FORMAT_V5,FORMAT_V6) and rule == INVENTORY and rule["id"] not in approved,
+            require(version in (FORMAT_V5,FORMAT_V6, FORMAT_V7) and {k:v for k,v in rule.items() if k!="registry"} == INVENTORY and rule["id"] not in approved,
                     "invalid inventory entry or approval")
             continue
         if {"aliases", "regex", "exclude"}.intersection(rule):
-            require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6) and rule["id"] not in approved
+            require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6, FORMAT_V7) and rule["id"] not in approved
                     and rule["id"] not in {"wps-office", "pdf-view", "manualz-pdf", "pdf-prime"}
-                    and set(rule) <= {"id", "label", "source", "names", "aliases", "regex", "exclude"},
+                    and set(rule) <= {"id", "label", "source", "names", "aliases", "regex", "exclude", "registry"},
                     "display matches must be v4 detection-only rules")
             if "aliases" in rule:
                 require(isinstance(rule["aliases"], list) and 1 <= len(rule["aliases"]) <= 32
@@ -125,7 +158,7 @@ def validate(catalog, approved, version):
         if "cleanup" in rule:
             c=rule["cleanup"]
             flags={"scanTemp","scanDownloads","removeVerifiedInstallers","removeEmptyDirectories","removeOrphanedShortcuts","verifyUninstall"}
-            require(version==FORMAT_V6 and rule.get("hashes") and "authenticode" not in rule
+            require(version in (FORMAT_V6,FORMAT_V7) and rule.get("hashes") and "authenticode" not in rule
                     and rule["id"] not in {"wps-office","manualz-pdf","pdf-prime"}
                     and isinstance(c,dict) and set(c)-{"installers","machineMsi"}==flags|{"retryCount"}
                     and all(type(c[k]) is bool for k in flags)
@@ -151,20 +184,20 @@ def validate(catalog, approved, version):
                     and len({i["sha256"] for i in setups})==len(setups),"invalid installer identity")
         if "removeIf" in rule:
             condition = rule["removeIf"]
-            require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6) and rule.get("hashes") and isinstance(condition,dict)
+            require(version in (FORMAT_V4, FORMAT_V5, FORMAT_V6, FORMAT_V7) and rule.get("hashes") and isinstance(condition,dict)
                     and set(condition) == {"scope", "bytes"}
                     and condition["scope"] in ("appData","installer")
                     and (condition["scope"] != "appData" or rule.get("folders"))
                     and type(condition["bytes"]) is int and 68 <= condition["bytes"] <= 2**53-1,
                     "invalid file condition")
         if rule["id"] == "wps-office":
-            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5, FORMAT_V6) and not rule.get("hashes") and not rule.get("harden"),
+            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5, FORMAT_V6, FORMAT_V7) and not rule.get("hashes") and not rule.get("harden"),
                     "WPS Office is inventory-only in signed feeds")
         if "authenticode" in rule:
             require(version != FORMAT and isinstance(rule["authenticode"], dict)
                     and not rule.get("hashes"), "invalid detection-only Authenticode rule")
         if "harden" in rule:
-            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5, FORMAT_V6) and rule.get("hashes")
+            require(version in (FORMAT_V3, FORMAT_V4, FORMAT_V5, FORMAT_V6, FORMAT_V7) and rule.get("hashes")
                     and isinstance(rule["harden"], list) and rule["harden"],
                     "hardening requires a compatible hash rule")
     ids = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
@@ -344,7 +377,7 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
     missing = [v for v, key in FORMATS.items() if key not in record]
     if missing:
-        validate(catalog, allowed, FORMAT_V6)
+        validate(catalog, allowed, FORMAT_V7)
         private = credential(pub)
         for version in missing:
             projected = project(catalog, version)

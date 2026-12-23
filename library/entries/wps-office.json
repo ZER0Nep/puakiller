@@ -29,5 +29,21 @@
     "removeOrphanedShortcuts": true,
     "verifyUninstall": true,
     "retryCount": 4
+  },
+  "registry": {
+    "uninstallNames": [
+      "WPS Office",
+      "Kingsoft Office"
+    ],
+    "publishers": [
+      "WPS SOFTWARE PTE. LTD.",
+      "Zhuhai Kingsoft Office Software Co., Ltd.",
+      "Zhuhai Kingsoft Office Software Co.,Ltd",
+      "Beijing Kingsoft Office Software, Inc.",
+      "Kingsoft Corp.",
+      "Kingsoft Office Software Inc."
+    ],
+    "scope": "allUsers",
+    "verifyUninstall": true
   }
 }

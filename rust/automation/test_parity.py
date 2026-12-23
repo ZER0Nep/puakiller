@@ -29,7 +29,7 @@ class Parity(unittest.TestCase):
             subset=s.project(self.source,version)
             record[field]=s.encode(self.key,subset,s.projected_approvals(subset,ids),42,int(time.time())-age,version)
         self.ledger.write_text(json.dumps(record))
-        self.blob=record['envelope_v6'].encode()
+        self.blob=record['envelope_v7'].encode()
 
     def check(self):
         return w.offline_input(self.ledger,self.cfg,'tree',self.raw,self.blob)
@@ -51,9 +51,9 @@ class Parity(unittest.TestCase):
         record=json.loads(self.ledger.read_text())
         env=json.loads(self.blob)
         env['signature']='0'*128
-        record['envelope_v6']=json.dumps(env)
+        record['envelope_v7']=json.dumps(env)
         self.ledger.write_text(json.dumps(record))
-        self.blob=record['envelope_v6'].encode()
+        self.blob=record['envelope_v7'].encode()
         with self.assertRaises(InvalidSignature): self.check()
 
     def test_rebuild_on_difference_and_verify_final_exe(self):

@@ -10,7 +10,7 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 **Approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
 
-From v2.1.13, the builder signs [v6](../../library/signed-v6.json) and omits entries containing `cleanup` from all older feeds. The pinned WPS policy remains in both EXEs. The offline approval check is now included in the repository publisher. Do not apply the v2.1.12 server patch on top.
+From v2.1.14 the publisher signs [v7](../../library/signed-v7.json). Earlier feeds omit entries with registry filters, except for the exact original built-in WPS identity. Feeds before v6 also omit generic cleanup entries. An edited registry condition on a hash rule requires renewed review. The publisher checks offline approvals against the same signed v7 snapshot before uploading.
 
 Before publishing, the builder verifies the local signing ledger, exact source tree, catalog and validity window. It projects the approved entries into the temporary build’s `rust/approved.json`. If those bytes change, it rebuilds and retests the pair and verifies the offline EXE contains the exact subset. The repository copy remains a baseline for local builds. An empty approval set stops publication.
 

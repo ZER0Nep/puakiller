@@ -16,6 +16,8 @@ struct Setup {
 #[derive(serde::Deserialize)]
 struct OfficeSource {
     cleanup: library::Cleanup,
+    #[serde(default, deserialize_with = "library::registry")]
+    registry: Option<library::Registry>,
     #[serde(default, rename = "downloadInstallers")]
     setups: Vec<Setup>,
     #[serde(flatten)]
@@ -85,7 +87,8 @@ fn main() {
                 );
                 setups.push(entry);
             }
-            let office = input.rule;
+            let mut office = input.rule;
+            office.registry = input.registry;
             let c = input.cleanup;
             assert!(
                 c.scan_temp
@@ -110,7 +113,7 @@ fn main() {
         };
         if rule.id == library::INVENTORY_ID {
             assert_eq!(
-                data.as_object().unwrap().len(),
+                data.as_object().unwrap().len() - usize::from(rule.registry.is_some()),
                 4,
                 "unexpected fields in inventory entry"
             );

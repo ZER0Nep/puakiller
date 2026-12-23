@@ -12,6 +12,8 @@ mod cleanup;
 mod desktop;
 #[cfg(windows)]
 mod hardening;
+#[cfg(windows)]
+mod hive;
 #[cfg(any(windows, test))]
 mod library;
 #[cfg(windows)]
