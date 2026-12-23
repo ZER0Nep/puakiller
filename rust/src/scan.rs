@@ -12,12 +12,20 @@ pub fn rules() -> Vec<Rule> {
     crate::catalog::embedded().entries
 }
 
+#[derive(Clone, Copy, Debug)]
+enum NameMatch {
+    Exact,
+    Alias,
+    Regex,
+}
+
 // The offline release carries its own approvals. Online approvals are exact
 // rules from the verified catalog, or an empty list if verification failed.
 pub struct Index<'a> {
     active: &'a [Rule],
     reviewed: Vec<Rule>,
-    names: HashMap<String, usize>,
+    names: HashMap<String, (usize, NameMatch)>,
+    patterns: HashMap<String, Vec<(usize, regex_lite::Regex)>>,
     signed_files: HashMap<String, usize>,
     hashes: HashMap<Hash, Vec<usize>>,
 }
@@ -31,6 +39,7 @@ impl<'a> Index<'a> {
     }
     pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
+        let mut patterns: HashMap<String, Vec<(usize, regex_lite::Regex)>> = HashMap::new();
         let mut signed_files = HashMap::new();
         let mut hashes = HashMap::<Hash, Vec<usize>>::new();
         for (i, rule) in active.iter().enumerate() {
@@ -38,7 +47,19 @@ impl<'a> Index<'a> {
                 signed_files.insert(a.filename.to_ascii_lowercase(), i);
             }
             for name in &rule.names {
-                names.entry(name.to_ascii_lowercase()).or_insert(i);
+                names
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert((i, NameMatch::Exact));
+            }
+            for alias in &rule.aliases {
+                names
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert((i, NameMatch::Alias));
+            }
+            if let Some(raw) = &rule.regex
+                && let Ok((prefix, regex)) = crate::library::display_pattern(raw)
+            {
+                patterns.entry(prefix).or_default().push((i, regex));
             }
             for hash in &rule.hashes {
                 hashes.entry(parse_hash(hash)).or_default().push(i);
@@ -48,6 +69,7 @@ impl<'a> Index<'a> {
             active,
             reviewed,
             names,
+            patterns,
             signed_files,
             hashes,
         }
@@ -56,10 +78,43 @@ impl<'a> Index<'a> {
     pub fn fixture(active: &'a [Rule]) -> Self {
         Self::build(active, active.to_vec())
     }
+    fn lookup(&self, display: &str) -> Option<(&'a Rule, NameMatch)> {
+        let display = display.trim();
+        if display.len() > 100 {
+            return None;
+        }
+        let key = display.to_ascii_lowercase();
+        // Literal names and aliases always win. Library validation ensures
+        // new matches cannot shadow an existing name or fixed policy.
+        if let Some(&(i, kind)) = self.names.get(&key) {
+            return Some((&self.active[i], kind));
+        }
+        let group = self.patterns.get(key.get(..3)?)?;
+        if !crate::library::display_allowed(display) {
+            return None;
+        }
+        // A local exception suppresses only this expression, before checking
+        // for overlaps. Exact names and all other products remain independent.
+        let mut matches = group.iter().filter(|(i, re)| {
+            re.is_match(display)
+                && !self.active[*i]
+                    .exclude
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(display))
+        });
+        let (i, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some((&self.active[*i], NameMatch::Regex))
+    }
+    #[cfg(test)]
     pub fn registered(&self, name: &str) -> Option<&'a Rule> {
-        self.names
-            .get(&name.trim().to_ascii_lowercase())
-            .map(|&i| &self.active[i])
+        self.lookup(name).map(|(rule, _)| rule)
+    }
+    pub(crate) fn registration(&self, name: &str) -> Option<Hit> {
+        let (rule, kind) = self.lookup(name)?;
+        Some(Hit::display(rule, kind))
     }
     fn signed_rule(&self, path: &Path) -> Option<&'a Rule> {
         let filename = path.file_name()?.to_str()?;
@@ -71,6 +126,7 @@ impl<'a> Index<'a> {
         self.reviewed.iter().any(|base| {
             base.id == rule.id
                 && base.label == rule.label
+                && ((base.remove_if.is_none() && rule.remove_if.is_none()) || base == rule)
                 && folder.is_none_or(|dir| base.folders.iter().any(|d| d.eq_ignore_ascii_case(dir)))
                 && base.hashes.iter().any(|h| h == hash)
                 && filename_matches(base, path)
@@ -296,13 +352,14 @@ fn read_binary(f: &mut File, size: u64, need_hash: bool) -> io::Result<Option<(H
 
 #[derive(Clone, Debug)]
 enum Evidence {
-    Installed,
+    Installed(NameMatch),
     Advisory,
     Authenticode {
         publisher: String,
         hash: String,
     },
     UnapprovedHash,
+    ConditionMismatch,
     Leftover(String),
     Installer(String),
     #[cfg(windows)]
@@ -330,13 +387,17 @@ impl Hit {
     pub(crate) fn is_editor(&self) -> bool {
         matches!(self.evidence, Evidence::WpsEditor(_))
     }
-    pub fn registered(rule: &Rule) -> Self {
+    fn display(rule: &Rule, kind: NameMatch) -> Self {
         Self {
             product_id: rule.id.clone(),
             label: rule.label.clone(),
             path: PathBuf::new(),
-            evidence: Evidence::Installed,
+            evidence: Evidence::Installed(kind),
         }
+    }
+    #[cfg(test)]
+    pub fn registered(rule: &Rule) -> Self {
+        Self::display(rule, NameMatch::Exact)
     }
     #[cfg(test)]
     pub fn installed(label: &str) -> Self {
@@ -351,8 +412,11 @@ impl Hit {
                 return format!("Authenticode verified | publisher={publisher} | SHA256={hash}")
                     .into();
             }
-            Evidence::Installed => "Listed in Windows Installed apps",
+            Evidence::Installed(NameMatch::Exact) => "Listed in Windows Installed apps",
+            Evidence::Installed(NameMatch::Alias) => "Windows Installed apps | alias",
+            Evidence::Installed(NameMatch::Regex) => "Windows Installed apps | regex",
             Evidence::Advisory => "App path only, review required",
+            Evidence::ConditionMismatch => "SHA-256 matched but removeIf condition failed",
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
             Evidence::Installer(_) => "Installer executable matched SHA-256",
@@ -391,6 +455,14 @@ fn skip(path: &Path, why: impl std::fmt::Display) -> String {
     format!("SKIPPED | {} | {why}", path.display())
 }
 
+// Only narrows the built-in hash path. Exact size comes from the same
+// open handle as the digest, never from a path supplied in detection data.
+fn eligible(rule: &Rule, scope: crate::library::FileScope, bytes: u64) -> bool {
+    rule.remove_if
+        .as_ref()
+        .is_none_or(|c| c.scope == scope && c.bytes == bytes)
+}
+
 fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
     let path = job.path.as_path();
     if let Some((rule, folder, marker)) = job.app {
@@ -406,7 +478,9 @@ fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
             if index.hashes.contains_key(&hash) {
                 let hex = hex_digest(hash);
                 if rule.hashes.contains(&hex) {
-                    evidence = if index.approved(rule, path, &hex, Some(folder)) {
+                    evidence = if !eligible(rule, crate::library::FileScope::AppData, count) {
+                        Evidence::ConditionMismatch
+                    } else if index.approved(rule, path, &hex, Some(folder)) {
                         Evidence::Leftover(hex)
                     } else {
                         Evidence::UnapprovedHash
@@ -452,7 +526,7 @@ fn signed_binary(
     let (mut f, size) = open_binary(path, true)?;
     let (digest, bytes) = read_binary(&mut f, size, true)?.expect("requested hash");
     // A contributed filename must never mask an existing hash rule.
-    if installer && let Some(hit) = installer_hash(index, path, digest) {
+    if installer && let Some(hit) = installer_hash(index, path, digest, bytes) {
         return Ok((Some(hit), bytes));
     }
     f.rewind()?;
@@ -648,10 +722,10 @@ fn installer(index: &Index<'_>, path: &Path) -> Inspection {
         return signed_binary(index, rule, path, true, verify_publisher);
     }
     let (digest, bytes) = binary(path, true)?.expect("requested hash");
-    Ok((installer_hash(index, path, digest), bytes))
+    Ok((installer_hash(index, path, digest, bytes), bytes))
 }
 
-fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash) -> Option<Hit> {
+fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash, bytes: u64) -> Option<Hit> {
     let ids = index.hashes.get(&digest)?;
     let hash = hex_digest(digest);
     let mut advisory = None;
@@ -660,7 +734,8 @@ fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash) -> Option<Hit> {
         if !filename_matches(rule, path) {
             continue;
         }
-        if index.approved(rule, path, &hash, None) {
+        let matches = eligible(rule, crate::library::FileScope::Installer, bytes);
+        if matches && index.approved(rule, path, &hash, None) {
             let hit = Hit {
                 product_id: rule.id.clone(),
                 label: rule.label.clone(),
@@ -673,7 +748,11 @@ fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash) -> Option<Hit> {
             product_id: rule.id.clone(),
             label: rule.label.clone(),
             path: path.to_owned(),
-            evidence: Evidence::UnapprovedHash,
+            evidence: if matches {
+                Evidence::UnapprovedHash
+            } else {
+                Evidence::ConditionMismatch
+            },
         });
     }
     advisory
@@ -797,6 +876,177 @@ pub fn installers_with_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn display_rules(rows: serde_json::Value) -> Result<crate::library::Library, String> {
+        crate::library::Library::parse(
+            &serde_json::to_vec(&serde_json::json!({"schema":1,"entries":rows})).unwrap(),
+        )
+    }
+
+    #[test]
+    fn aliases_and_regex_match_whole_display_names_for_review_only() {
+        use serde_json::json;
+        let lib = display_rules(json!([{
+            "id":"example-cleaner","label":"Example Cleaner",
+            "names":["Example Cleaner"], "aliases":["ExampleBoost"],
+            "regex":"Example[ _-]?Cleaner(?: v[0-9]+(?:[.][0-9]+)*)?",
+            "source":"https://example.org/cleaner"
+        }]))
+        .unwrap();
+        let index = Index::fixture(&lib.entries);
+        for (name, why) in [
+            ("Example Cleaner", "Listed in Windows Installed apps"),
+            (" eXampleBOost ", "alias"),
+            ("Example-Cleaner v12.34", "regex"),
+            ("EXAMPLECLEANER", "regex"),
+        ] {
+            let hit = index.registration(name).unwrap();
+            assert_eq!(hit.product_id, "example-cleaner");
+            assert!(hit.kind().contains(why));
+            assert!(hit.path().as_os_str().is_empty() && hit.candidate().is_none());
+        }
+        for name in [
+            "Other Example Cleaner",
+            "Example Cleaner Pro",
+            "ExampleBoost Setup",
+            "Example Cleaner v1x3",
+            "Example Cleaner\nPro",
+            "Example Cleaner v.",
+        ] {
+            assert!(index.registration(name).is_none());
+        }
+        assert_eq!(index.hardening().count(), 0);
+    }
+
+    #[test]
+    fn exclusions_are_exact_and_local_to_one_display_expression() {
+        use serde_json::json;
+        let row = json!({"id":"example","label":"Example","source":"https://example.org/demo",
+            "names":["Example"],"aliases":["Example Tool"],"regex":"Example [A-Za-z0-9 ]+",
+            "exclude":["Example Basic","Example Free","Example Suite"]});
+        let mut rows = json!([row,{"id":"other","label":"Other","names":["Example Suite"],
+            "source":"https://example.org/other"},
+            {"id":"example-free","label":"Example Free","regex":"Example Free",
+            "source":"https://example.org/free"}]);
+        for _ in 0..2 {
+            let lib = display_rules(rows.clone()).unwrap();
+            let index = Index::new(&lib.entries);
+            assert!(index.registration(" eXample BASIC ").is_none());
+            for (name, id) in [
+                ("Example Basic 2", "example"),
+                ("Example", "example"),
+                ("Example Tool", "example"),
+                ("Example Free", "example-free"),
+                ("Example Suite", "other"),
+            ] {
+                let hit = index.registration(name).unwrap();
+                assert_eq!(hit.product_id, id);
+                assert!(hit.candidate().is_none());
+            }
+            rows.as_array_mut().unwrap().reverse();
+        }
+        for bad in [
+            json!([]),
+            json!(null),
+            json!("Example Basic"),
+            json!(["Example *"]),
+            json!(["Example Basic", "example basic"]),
+            json!(["Different"]),
+            json!(["Example Tool"]),
+            json!(["Example Security"]),
+            json!((0..33).map(|i| format!("Example {i}")).collect::<Vec<_>>()),
+        ] {
+            let mut r = row.clone();
+            r["exclude"] = bad;
+            assert!(display_rules(json!([r])).is_err());
+        }
+        let mut no_regex = row;
+        no_regex.as_object_mut().unwrap().remove("regex");
+        assert!(display_rules(json!([no_regex])).is_err());
+    }
+
+    #[test]
+    fn patterns_cannot_override_exact_names_or_pick_a_winner_by_order() {
+        use serde_json::json;
+        let mut rows = json!([
+            {"id":"exact","label":"Exact","names":["Example Viewer"],"source":"https://example.org/one"},
+            {"id":"alias","label":"Alias","aliases":["Example Reader"],"source":"https://example.org/two"},
+            {"id":"example","label":"Example","regex":"(?i)^Example [A-Za-z]+$","source":"https://example.org/three"},
+            {"id":"example-app","label":"Example App","regex":"Example (Reader|Viewer|Other)","source":"https://example.org/four"}
+        ]);
+        for _ in 0..2 {
+            let lib = display_rules(rows.clone()).unwrap();
+            let index = Index::new(&lib.entries);
+            assert_eq!(
+                index.registration("Example Viewer").unwrap().product_id,
+                "exact"
+            );
+            assert_eq!(
+                index.registration("Example Reader").unwrap().product_id,
+                "alias"
+            );
+            assert_eq!(
+                index.registration("Example Tool").unwrap().product_id,
+                "example"
+            );
+            for name in [
+                "Example Other",
+                "Example Security",
+                "Example Antivirus",
+                "Example Defender",
+                "Example WPS",
+                "Example PDFView",
+                "Example 金",
+            ] {
+                assert!(index.registration(name).is_none(), "{name}");
+            }
+            rows.as_array_mut().unwrap().reverse();
+        }
+    }
+
+    #[test]
+    fn invalid_or_actionable_display_rules_fail_validation() {
+        use serde_json::json;
+        let base = json!({"id":"example","label":"Example","source":"https://example.org/",
+            "aliases":["Example Tool"],"regex":"Example Tool [0-9]+"});
+        for (k, v) in [
+            ("names", json!(["EXAMPLE tool"])),
+            ("aliases", json!(["Example", "example"])),
+            ("aliases", json!(["Example Security"])),
+            ("aliases", json!([])),
+            ("aliases", json!(["Demo/Tool"])),
+            ("aliases", json!(["ab"])),
+            ("regex", json!(null)),
+            ("regex", json!(".*")),
+            ("regex", json!("Example(")),
+            ("regex", json!("Other [a-z]+")),
+            ("regex", json!("Example(?=x)")),
+            ("regex", json!("Example Security")),
+            ("regex", json!("Example[0-9]{900000}")),
+            ("regex", json!("Example".repeat(30))),
+            ("regex", json!("Example\nTool")),
+            ("regex", json!("Example|")),
+            ("id", json!("wps-office")),
+            ("id", json!("pdf-view")),
+            ("hashes", json!(["a".repeat(64)])),
+            ("folders", json!(["Example"])),
+            ("harden", json!(["Local/Example"])),
+            ("script", json!("test")),
+            ("removeIf", json!({"scope":"installer","bytes":68})),
+            (
+                "authenticode",
+                json!({"filename":"Example.exe","publisher":"Example"}),
+            ),
+        ] {
+            let mut row = base.clone();
+            row[k] = v;
+            assert!(display_rules(json!([row])).is_err(), "{row}");
+        }
+        let second = json!({"id":"example2","label":"Example","names":["EXAMPLE TOOL"],"source":"https://example.org/two"});
+        for pair in [json!([base, second]), json!([second, base])] {
+            assert!(display_rules(pair).is_err());
+        }
+    }
+
     fn fixture(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pua-tests-{}-{name}", std::process::id()));
         fs::create_dir(&dir).unwrap();

@@ -1,6 +1,6 @@
 #[path = "src/library.rs"]
 mod library;
-use library::{Library, Rule};
+use library::{Detection, Library, Rule};
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
@@ -27,6 +27,7 @@ fn main() {
         println!("cargo:rerun-if-changed={name}");
     }
     let mut entries = Vec::new();
+    let mut detections = Vec::new();
     for item in fs::read_dir(dir).expect("missing library/entries") {
         let item = item.unwrap();
         let path = item.path();
@@ -36,8 +37,23 @@ fn main() {
                 && item.metadata().unwrap().len() <= 32768,
             "invalid library entry {path:?}"
         );
-        let mut rule: Rule = serde_json::from_slice(&fs::read(&path).unwrap())
-            .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let raw = fs::read(&path).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&raw).expect("invalid JSON");
+        assert!(data.is_object(), "entry must be an object");
+        if data.get("detect").is_some() {
+            let rule: Detection =
+                serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert_eq!(
+                path.file_stem().unwrap().to_str(),
+                Some(rule.id.as_str()),
+                "mismatched id in {path:?}"
+            );
+            rule.validate().unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            detections.push(rule);
+            continue;
+        }
+        let mut rule: Rule =
+            serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         assert_eq!(
             path.file_stem().unwrap().to_str(),
             Some(rule.id.as_str()),
@@ -53,7 +69,13 @@ fn main() {
         entries.push(rule);
     }
     entries.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut data = serde_json::to_vec(&Library { schema: 1, entries }).unwrap();
+    detections.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut data = serde_json::to_vec(&Library {
+        schema: 1,
+        entries,
+        detections,
+    })
+    .unwrap();
     data.push(b'\n');
     Library::parse(&data).expect("invalid library");
     Library::parse(include_bytes!("approved.json")).expect("invalid approval list");

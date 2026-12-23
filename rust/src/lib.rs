@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+mod alerts;
 #[cfg(windows)]
 mod authenticode;
 #[cfg(any(windows, test))]

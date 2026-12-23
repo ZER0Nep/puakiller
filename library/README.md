@@ -19,6 +19,64 @@ Names only flag apps. For online removal, include the exact EXE SHA-256 and a [c
 
 For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) with a new ID and label. Set `authenticode.filename` to the exact EXE name and `authenticode.publisher` to the signing certificate's common name (CN). Set your own product folders or omit them. Leave out `names`, `markers`, `hashes` and `hashFilename`. Windows checks trust using its local cache. Update older EXEs once to support these rules.
 
+## JSON rules in the v2.1.8
+
+Put one JSON file per rule in [entries](entries/). The engine accepts data only. It rejects scripts and unknown fields. Both editions need the new engine once. The online edition also needs the v4 feed.
+
+### Match app names
+
+Start with exact names. Add `aliases` for alternative spellings and one optional `regex` for version numbers or separators. Copy this fictional example to `entries/example-cleaner.json` and replace the details, including the source.
+
+```json
+{
+  "id": "example-cleaner",
+  "label": "Example Cleaner",
+  "names": ["Example Cleaner"],
+  "aliases": ["ExampleBoost"],
+  "regex": "Example[ _-]?Cleaner(?: v[0-9]+(?:[.][0-9]+)*)?",
+  "exclude": ["Example Cleaner v2.0"],
+  "source": "https://example.org/cleaner"
+}
+```
+
+| Windows Installed Apps name | Result |
+| --- | --- |
+| `ExampleBoost` | Exact alias |
+| `Example-Cleaner v12.34` | Regex |
+| `Example Cleaner v2.0` | Excluded from this rule |
+| `Example Cleaner Pro` | No match |
+
+- Each field is optional. Supply at least one of `names`, `aliases` or `regex`. The label is for logs.
+- Use up to 32 aliases. Matching ignores ASCII case and surrounding spaces. A name or alias takes priority over regex. Overlapping regex matches are ignored.
+- The regex covers the whole display name. Start with three literal letters or digits shared with the label, a name or an alias. Only names starting with those three characters qualify. Put alternatives after that prefix, as in `Example(Plus|Pro)`. Use at most 192 printable ASCII characters. Lookaround and backreferences are unsupported.
+- Use `exclude` to skip up to 32 exact names that match this rule’s regex. Case and surrounding spaces are ignored. A name cannot also be in this rule’s `names` or `aliases`. Other rules still run.
+- Rules using these fields can only log a review. Leave out paths, executable hashes, ACLs and commands. Existing product protections still apply.
+
+From the repository root, run `cargo check --locked --manifest-path rust/Cargo.toml --bin catalog` to validate all entries without scanning the computer.
+
+### Other conditions
+
+**Limit an approved file match.** Add this field to a hash rule, using the file's exact byte count. The example uses a fictional size.
+
+```json
+"removeIf": { "scope": "installer", "bytes": 123456 }
+```
+
+`installer` covers the regular installer scan. `appData` covers the product's listed folders. A mismatch goes to review. The changed rule needs fresh approval. This field cannot grant removal or change ACL policy.
+
+**Match a past Defender alert.** This fictional example belongs in `sample-alert.json`.
+
+```json
+{
+  "id": "sample-alert",
+  "label": "Sample alert",
+  "detect": { "defenderAnyOf": ["PUA:Win32/Example"], "minEvents": 1 },
+  "source": "https://example.org/alert"
+}
+```
+
+SYSTEM counts exact alert names over seven days. Use 1–8 names and a threshold of 1–128 events. Alert rules accept only the four fields above. They never authorize cleanup.
+
 ## Reinstall protection (ACLs)
 
 1. Open a product with verified EXE hashes in [entries](entries/). Use [OneBrowser](entries/one-browser.json) as a template. Add `harden` alongside `folders` and `hashes` in the same JSON object.

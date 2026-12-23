@@ -238,6 +238,11 @@ impl Run {
         }
         Ok(())
     }
+    pub(crate) fn alert(&mut self, label: &str, events: usize) -> io::Result<()> {
+        self.totals.review += 1;
+        self.note(&format!("REVIEW ONLY | Defender PUA history | {label} | events={events} | current installation unknown"))
+    }
+
     pub fn pending(&mut self, message: &str) -> io::Result<()> {
         self.note(message)?;
         self.log.sync_data()
@@ -725,6 +730,73 @@ mod tests {
         assert_eq!(fs::read(other).unwrap(), pe());
         assert!(!root.join("PUA-Killer/Quarantine").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn alias_and_pattern_reviews_never_queue_files_or_change_folders() {
+        let root = fixture("name-reviews");
+        let unchanged = root.join("Example.exe");
+        fs::write(&unchanged, pe()).unwrap();
+        let lib = crate::library::Library::parse(br#"{"schema":1,"entries":[
+            {"id":"example","label":"Example","aliases":["Example App"],"source":"https://example.org/app"},
+            {"id":"demo","label":"Demo","regex":"Demo [0-9]+","source":"https://example.org/demo"}
+        ]}"#).unwrap();
+        let index = scan::Index::new(&lib.entries);
+        let hits = ["Example App", "Demo 4"]
+            .iter()
+            .map(|name| index.registration(name).unwrap())
+            .collect();
+        let mut run = Run::start(&root).unwrap();
+        process(&mut run, hits, Default::default()).unwrap();
+        assert_eq!(run.finish(index.rule_count(), 1, 0).unwrap(), 0);
+        let log = log_of(&root);
+        assert!(log.contains("REVIEW ONLY | Example | Windows Installed apps | alias"));
+        assert!(log.contains("REVIEW ONLY | Demo | Windows Installed apps | regex"));
+        assert!(log.contains("DONE | removed=0 | review=2 | skipped=0 | failed=0"));
+        assert!(index.hardening().next().is_none());
+        assert_eq!(fs::read(unchanged).unwrap(), pe());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn removal_conditions_narrow_verified_hashes_and_preserve_unmatched_copies() {
+        use crate::library::{FileScope, RemoveIf};
+        for (case, scope, bytes, approval, remove_setup, remove_app) in [
+            ("setup", FileScope::Installer, 68, true, true, false),
+            ("app", FileScope::AppData, 68, true, false, true),
+            ("size", FileScope::Installer, 69, true, false, false),
+            ("unreviewed", FileScope::Installer, 68, false, false, false),
+        ] {
+            let root = fixture(case);
+            let dir = root.join("OB");
+            fs::create_dir(&dir).unwrap();
+            let setup = root.join("setup.exe");
+            let app = dir.join("OneBrowser.exe");
+            fs::write(&setup, pe()).unwrap();
+            fs::write(&app, pe()).unwrap();
+            let mut rules = sample_rules(&app);
+            let old = rules.clone();
+            let rule = rules.iter_mut().find(|r| r.id == "one-browser").unwrap();
+            rule.remove_if = Some(RemoveIf { scope, bytes });
+            rule.validate().unwrap();
+            let index = scan::Index::build(&rules, if approval { rules.clone() } else { old });
+            let (mut hits, _, stats) =
+                scan::installers_with_stats(&index, &root, 1, false).unwrap();
+            hits.extend(scan::folders(&index, std::slice::from_ref(&root)).0);
+            assert_eq!(hits.len(), 2);
+            let mut run = Run::start(&root).unwrap();
+            process(&mut run, hits, stats).unwrap();
+            run.alert("Example PUA alert", 1).unwrap();
+            assert_eq!(run.finish(index.rule_count(), 1, 0).unwrap(), 0);
+            assert_eq!(!setup.exists(), remove_setup);
+            assert_eq!(!app.exists(), remove_app);
+            let log = log_of(&root);
+            assert!(log.contains("REVIEW ONLY | Defender PUA history"));
+            assert!(log.contains("removeIf condition failed"));
+            assert_eq!(
+                log.matches("REMOVED |").count(),
+                usize::from(remove_setup || remove_app)
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
     #[test]
     fn hash_match_deletes_only_the_installer() {

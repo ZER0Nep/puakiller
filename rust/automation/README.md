@@ -2,7 +2,7 @@
 
 Mashing Refresh still won't make Rust compile faster.
 
-A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an outbound WebSocket. The [builder](watch.py) checks GitHub itself at startup, on push and hourly. Only a change to [library/entries](../../library/entries/) triggers a release.
+A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an outbound WebSocket. The [builder](watch.py) checks GitHub itself at startup, on push and hourly. Changes to [library/entries](../../library/entries/) trigger automatic releases. For a reviewed engine update with unchanged entries, set `engine_release` in the installed config to the next version without a leading `v`. The usual source pins apply. Successful publication advances the patch number and consumes the request.
 
 1. Test both Windows builds. Sign the validated [catalog](../../library/catalog.json) and approved subset together.
 2. Upload `puakiller-l.exe`, `puakiller-o.exe` and `SHA256SUMS.txt` to a draft.
@@ -10,9 +10,13 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 **Online approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
 
-The builder signs all feeds at the same sequence and publishes them in one commit. Clients from v2.1.5 use `library/signed-v3.json` with reviewed hardening paths and WPS Office inventory. v2.1.4 uses `library/signed-v2.json` without those additions. Older versions keep `library/signed.json`, which also omits Authenticode rules. All carry the same approved hashes.
+The builder signs all feeds at the same sequence and publishes them in one commit. v2.1.8 uses `library/signed-v4.json`. Update the publisher and verify that feed before distributing the new online EXE. Older feeds omit alert rules and the entire entry and approval for any rule using `removeIf`. This prevents older clients from ignoring a required condition.
 
-The v2.1.7 migration binds 15 approved paths to the 14 previously approved products. The signer checks the exact old and new entry trees, catalog digest and previous signed rules. Later edits need normal PR approval. The WPS path appears in its [source entry](../../library/entries/wps-office.json). The build checks that fixed path and omits it from the v3 feed for compatibility with earlier readers.
+Clients on v2.1.5–v2.1.7 use `library/signed-v3.json` with reviewed hardening paths and WPS Office inventory. v2.1.4 uses `library/signed-v2.json` without those additions. Older versions keep `library/signed.json`, which also omits Authenticode rules.
+
+When updating dependencies, refresh the isolated builder's Cargo cache with `cargo fetch --locked` for the pinned Linux and Windows GNU targets. Verify the build offline. The v4 feed carries display aliases, regex and per-rule exclusions. Older feeds keep only the explicit `names` from these rules and omit the rule when no names remain.
+
+The v2.1.7 migration binds 15 approved paths to the 14 previously approved products. The signer checks the exact old and new entry trees, catalog digest and previous signed rules. Later edits need normal PR approval. The WPS path appears in its [source entry](../../library/entries/wps-office.json). The build checks that fixed path and omits it from the v3 and v4 feeds for compatibility with earlier readers.
 
 <details>
 <summary>Operator checks</summary>

@@ -27,6 +27,7 @@ CATALOG = "library/catalog.json"
 SIGNED = "library/signed.json"
 SIGNED_V2 = "library/signed-v2.json"
 SIGNED_V3 = "library/signed-v3.json"
+SIGNED_V4 = "library/signed-v4.json"
 
 def require(ok, reason):
     if not ok:
@@ -115,7 +116,9 @@ def build(config, work, head, version):
     require(out.resolve()==out and all((out/p).is_file() and not (out/p).is_symlink()
             for p in (*ASSETS,"catalog.json")),"incomplete build")
     lib = (out/"catalog.json").read_bytes()
-    require(len(lib)<=262144 and len(json.loads(lib)["entries"])==count,"entry count mismatch")
+    require(len(lib)<=262144, "oversized catalog")
+    catalog = json.loads(lib)
+    require(len(catalog["entries"])+len(catalog.get("detections", []))==count,"entry count mismatch")
     lines = []
     for name in ASSETS[:2]:
         blob = (out/name).read_bytes()
@@ -124,8 +127,8 @@ def build(config, work, head, version):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def update_catalog(head, lib, signed, signed_v2, signed_v3):
-    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3}
+def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4):
+    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4}
     current = {}
     for item in git("ls-tree", "-z", head, *files).split(b"\0"):
         if item:
@@ -179,8 +182,12 @@ def publish(head, entries, version, out):
             "body":"Windows x64. Both builds are unsigned. Compare the downloads against SHA256SUMS.txt.\n\n"
                 "- **puakiller-l.exe** uses the included library offline.\n"
                 "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
+                "From v2.1.8, [Installed Apps rules](https://github.com/TOTH-INC/puakiller/tree/"+tag+
+                "/library#match-app-names) support aliases, full-name regex and exact per-rule exclusions. "
+                "These matches are for review only. Update the EXE once to use the new rule format.\n\n"
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
-                "Other matches, including Authenticode-only detections, are logged for review. "
+                "New removeIf conditions can further restrict approved file removals. "
+                "Defender PUA alerts are historical findings for review only. "
                 "\n\n**SYSTEM policy** attempts silent removal of verified machine-wide WPS Office "
                 "installations. For classic per-user Kingsoft WPS, SYSTEM permanently removes only "
                 "verified editor EXEs across local profiles, even when signed out. This is partial "
@@ -217,21 +224,26 @@ def save(state):
 def tick(config, mode):
     path = STATE/"state.json"
     state = json.loads(path.read_bytes()) if path.exists() else None
+    engine_release = False
     if mode=="watch":
         require(state is not None, "restore the release and signing state before starting")
-        if (state.get("signed_format")==signing.FORMAT_V3
+        # Only the installed operator config may request a code-only build.
+        # snapshot() still checks the exact pinned Rust and entry point trees.
+        # Successful publication increments next_patch, consuming the request.
+        engine_release = config.get("engine_release") == "2.1."+str(state["next_patch"])
+        if (not engine_release and state.get("signed_format")==signing.FORMAT_V4
                 and state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
                 and latest()==state["head"]):
             return
     head, entries = snapshot(config)
     ledger = STATE/"signed-state.json"
     require(mode in ("watch", "test"), "unsupported mode")
-    if mode=="watch" and entries==state["entries"] and state.get("signed_at") and (
+    if mode=="watch" and not engine_release and entries==state["entries"] and state.get("signed_at") and (
             json.loads(ledger.read_bytes())["entries"] == entries):
         *files, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
         require(latest()==head, "main changed during catalog check")
         head = update_catalog(head, *files)
-        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V3})
+        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V4})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -248,7 +260,7 @@ def tick(config, mode):
         head = update_catalog(head, *files)
         publish(head,entries,version,out)
         save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,
-              "signed_at":issued,"signed_format":signing.FORMAT_V3})
+              "signed_at":issued,"signed_format":signing.FORMAT_V4})
         print("Published",version,entries)
 
 def main():

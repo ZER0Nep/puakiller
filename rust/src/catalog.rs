@@ -20,6 +20,9 @@ pub fn approvals() -> Vec<crate::library::Rule> {
         else {
             return false;
         };
+        if a != b && (a.remove_if.is_some() || b.remove_if.is_some()) {
+            return false;
+        }
         if a != b {
             a.harden.clear();
         }
@@ -32,8 +35,9 @@ pub fn approvals() -> Vec<crate::library::Rule> {
 fn status(name: &str, lib: &Library, bytes: &[u8]) -> String {
     let digest = format!("{:x}", Sha256::digest(bytes));
     format!(
-        "{name} | {} rules | sha256={}",
+        "{name} | {} rules | {} alert rules | sha256={}",
         lib.entries.len(),
+        lib.detections.len(),
         &digest[..12]
     )
 }
@@ -121,7 +125,7 @@ mod signed {
             return Err("invalid payload");
         }
         let p: Payload<'_> = serde_json::from_slice(body).map_err(|_| "invalid payload")?;
-        if p.format != "puakiller-library-v3" || p.sequence == 0 {
+        if p.format != "puakiller-library-v4" || p.sequence == 0 {
             return Err("invalid format or sequence");
         }
         if p.issued > now.saturating_add(CLOCK_SKEW)
@@ -141,9 +145,16 @@ mod signed {
         struct Shape<'a> {
             #[serde(borrow)]
             entries: Vec<&'a RawValue>,
+            #[serde(default, borrow)]
+            detections: Vec<&'a RawValue>,
         }
         let shape: Shape<'_> = serde_json::from_slice(raw).map_err(|_| "invalid catalog")?;
-        if shape.entries.iter().any(|e| !object(e.get().as_bytes())) {
+        if shape
+            .entries
+            .iter()
+            .chain(&shape.detections)
+            .any(|e| !object(e.get().as_bytes()))
+        {
             return Err("invalid catalog entry");
         }
         if p.approved.len() > lib.entries.len() {
@@ -166,9 +177,10 @@ mod signed {
             return Err("replay or checkpoint unavailable");
         }
         let message = format!(
-            "GitHub | live library | Ed25519 verified | sequence={} | {} rules | {} approved | sha256={}",
+            "GitHub | live library | Ed25519 verified | sequence={} | {} rules | {} alert rules | {} approved | sha256={}",
             p.sequence,
             lib.entries.len(),
+            lib.detections.len(),
             approved.len(),
             &digest[..12]
         );
@@ -264,7 +276,7 @@ mod signed_tests {
     }
     fn payload(catalog: &Value) -> Value {
         json!({
-            "format":"puakiller-library-v3","sequence":42,
+            "format":"puakiller-library-v4","sequence":42,
             "issued":NOW-300,"expires":NOW+600,
             "catalog":catalog,"approved":[]
         })
@@ -459,6 +471,7 @@ mod signed_tests {
             ("format", json!("other")),
             ("format", json!("puakiller-library-v1")),
             ("format", json!("puakiller-library-v2")),
+            ("format", json!("puakiller-library-v3")),
             ("sequence", json!(0)),
             ("sequence", json!(-1)),
             ("issued", json!(NOW + 301)),
@@ -505,6 +518,42 @@ mod signed_tests {
     }
 
     #[test]
+    fn signed_display_match_is_pathless_and_not_approvable() {
+        let mut v = sample();
+        v["entries"].as_array_mut().unwrap().push(json!({
+            "id":"demo","label":"Demo Cleaner","aliases":["Demo Pro"],
+            "regex":"Demo Cleaner [0-9]+","exclude":["Demo Cleaner 5"],"source":"https://example.org/demo"
+        }));
+        let (live, status) = feed(&v);
+        assert!(status.contains("verified"));
+        let index = crate::scan::Index::new(&live.entries);
+        assert!(index.registration("Demo Cleaner 5").is_none());
+        for display in ["Demo Pro", "Demo Cleaner 4"] {
+            let hit = index.registration(display).unwrap();
+            assert!(hit.candidate().is_none());
+            assert_eq!(hit.product_id, "demo");
+        }
+        let mut p = payload(&v);
+        p["approved"] = json!(["demo"]);
+        reject(wrap(&p.to_string()));
+        p["catalog"]["entries"][1]["hashes"] = json!(["9".repeat(64)]);
+        reject(wrap(&p.to_string()));
+    }
+
+    #[test]
+    fn new_signed_alerts_stay_out_of_the_removal_index() {
+        let mut v = sample();
+        v["detections"] = json!([{"id":"viewer","label":"Viewer","detect":{"defenderAnyOf":["PUA:Win32/Example"],"minEvents":1},"source":"https://example.org/dupe"}]);
+        let (live, status) = feed(&v);
+        assert!(status.contains("verified"));
+        assert_eq!(live.detections.len(), 1);
+        assert_eq!(live.entries.len(), 1);
+        let mut p = payload(&v);
+        p["approved"] = json!(["viewer"]);
+        reject(wrap(&p.to_string()));
+    }
+
+    #[test]
     fn signed_approval_allows_only_the_exact_new_product_and_file() {
         use std::fs;
         let dir = std::env::temp_dir().join(format!("pua-signed-fixture-{}", std::process::id()));
@@ -521,6 +570,7 @@ mod signed_tests {
         let mut p = payload(&sample());
         p["catalog"]["entries"][0]["hashes"] = json!([digest]);
         p["catalog"]["entries"][0]["hashFilename"] = json!("Example.exe");
+        p["catalog"]["entries"][0]["removeIf"] = json!({"scope":"installer","bytes":68});
         for authorized in [false, true] {
             if authorized {
                 p["approved"] = json!(["example"]);
@@ -548,7 +598,7 @@ mod signed_tests {
     #[test]
     #[ignore = "verify a supplied production signed snapshot without scanning"]
     fn production_snapshot_without_scanning() {
-        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to production signed-v3.json");
+        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v4.json");
         let raw = std::fs::read(path).unwrap();
         let (_, _, msg) = online(Some(raw), |sequence, digest| {
             sequence > 0 && digest.len() == 64

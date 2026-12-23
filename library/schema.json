@@ -25,6 +25,30 @@
       "uniqueItems": true,
       "default": []
     },
+    "aliases": {
+      "description": "Additional exact Installed Apps names, matched without regard to ASCII case. Review only.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/displayName" }
+    },
+    "exclude": {
+      "description": "Exact display names to ignore for this regex only. Each must match its regex and differ from its own names and aliases.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/displayName" }
+    },
+    "regex": {
+      "description": "One bounded, case-insensitive, full display-name expression. Start with three literal letters or digits shared with the label, a name or an alias. Rust checks syntax and complexity.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 192,
+      "pattern": "^(?:\\(\\?i\\))?\\^?[A-Za-z0-9]{3}[ -~]*$",
+      "not": { "pattern": "[\\r\\n]" }
+    },
     "folders": {
       "description": "Product folders relative to the application roots checked by the scanner",
       "type": "array",
@@ -57,6 +81,29 @@
       "description": "Restrict hash matches to this executable basename",
       "$ref": "#/$defs/executable",
       "pattern": "^[^/]+$"
+    },
+    "detect": {
+      "description": "Review only. Match recorded Defender PUA alerts from the last seven days.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defenderAnyOf", "minEvents"],
+      "properties": {
+        "defenderAnyOf": {
+          "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^PUA:Win32/[A-Za-z0-9][A-Za-z0-9._!-]{0,79}$" }
+        },
+        "minEvents": { "type": "integer", "minimum": 1, "maximum": 128 }
+      }
+    },
+    "removeIf": {
+      "description": "Additional limits on an independently approved SHA-256 match.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "bytes"],
+      "properties": {
+        "scope": { "enum": ["installer", "appData"] },
+        "bytes": { "type": "integer", "minimum": 68, "maximum": 9007199254740991 }
+      }
     },
     "harden": {
       "description": "Optional approved reinstall protection under AppData. Each leaf must match a folder and the product ID, except the fixed WPS Office path. The Rust validator checks those relationships and excludes shared directories.",
@@ -97,6 +144,9 @@
     }
   },
   "anyOf": [
+    { "required": ["aliases"] },
+    { "required": ["regex"] },
+    { "required": ["detect"] },
     { "required": ["authenticode"] },
     { "required": ["names"], "properties": { "names": { "minItems": 1 } } },
     { "$ref": "#/$defs/hasHashes" },
@@ -109,6 +159,20 @@
     }
   ],
   "dependentSchemas": {
+    "exclude": { "required": ["regex"] },
+    "aliases": { "$ref": "#/$defs/displayOnly" },
+    "regex": { "$ref": "#/$defs/displayOnly" },
+    "detect": {
+      "properties": {
+        "names": false, "folders": false, "markers": false, "hashes": false,
+        "hashFilename": false, "authenticode": false, "removeIf": false, "harden": false
+      }
+    },
+    "removeIf": {
+      "$ref": "#/$defs/hasHashes",
+      "if": { "properties": { "removeIf": { "properties": { "scope": { "const": "appData" } } } } },
+      "then": { "required": ["folders"], "properties": { "folders": { "minItems": 1 } } }
+    },
     "authenticode": {
       "properties": { "names": {"maxItems": 0}, "markers": {"maxItems": 0}, "hashes": {"maxItems": 0}, "hashFilename": false }
     },
@@ -161,6 +225,7 @@
       "else": {
         "properties": {
           "label": { "$ref": "#/$defs/literal" },
+          "detect": { "properties": { "defenderAnyOf": { "not": { "contains": { "const": "PUA:Win32/KingSoft" } } } } },
           "names": { "items": { "$ref": "#/$defs/literal" } },
           "folders": { "items": { "$ref": "#/$defs/path" } },
           "authenticode": {
@@ -193,6 +258,21 @@
     }
   ],
   "$defs": {
+    "displayName": {
+      "$ref": "#/$defs/literal",
+      "minLength": 3,
+      "not": { "pattern": "[Pp][Dd][Ff][Vv][Ii][Ee][Ww]" }
+    },
+    "displayOnly": {
+      "properties": {
+        "id": { "$ref": "#/$defs/literal", "not": { "const": "pdf-view" } },
+        "label": { "$ref": "#/$defs/displayName" },
+        "names": { "items": { "$ref": "#/$defs/displayName" } },
+        "folders": false, "markers": false, "hashes": false,
+        "hashFilename": false, "harden": false, "removeIf": false,
+        "authenticode": false, "detect": false
+      }
+    },
     "hasHashes": {
       "required": ["hashes"],
       "properties": { "hashes": { "minItems": 1 } }

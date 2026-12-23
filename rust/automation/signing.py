@@ -13,12 +13,14 @@ from reviews import approved_by_owner
 FORMAT = "puakiller-library-v1"
 FORMAT_V2 = "puakiller-library-v2"
 FORMAT_V3 = "puakiller-library-v3"
-FORMATS = {FORMAT: "envelope", FORMAT_V2: "envelope_v2", FORMAT_V3: "envelope_v3"}
+FORMAT_V4 = "puakiller-library-v4"
+FORMATS = {FORMAT: "envelope", FORMAT_V2: "envelope_v2", FORMAT_V3: "envelope_v3",
+           FORMAT_V4: "envelope_v4"}
 DAY = 86400
 LIFETIME = 30 * DAY
 REFRESH = 14 * DAY
 OWNER = 83472500
-SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source", "harden")
+SCOPE = ("id", "label", "folders", "hashes", "hashFilename", "source", "harden", "removeIf")
 
 
 def require(ok, message):
@@ -42,27 +44,85 @@ def project(catalog, version):
     # Older readers reject unknown fields. Hardening is a separate action,
     # but Authenticode is a detection condition so v1 omits the entire rule.
     require(version in FORMATS, "unknown catalog format")
-    if version == FORMAT_V3:
+    if version == FORMAT_V4:
         return catalog
-    entries = [{k: v for k, v in e.items() if k != "harden"} for e in catalog["entries"]
-               if e["id"] != "wps-office" and (version != FORMAT or "authenticode" not in e)]
+    # Without the extra condition an old client could delete the wrong
+    # copy. Omit the entire gated rule, including its approval, on v1-v3.
+    entries = []
+    for rule in catalog["entries"]:
+        if "removeIf" in rule:
+            continue
+        if {"aliases", "regex", "exclude"}.intersection(rule):
+            # Keep only explicitly supplied names on readers that predate v4.
+            if not rule.get("names"):
+                continue
+            rule = {k: v for k, v in rule.items() if k in ("id", "label", "names", "source")}
+        entries.append(rule)
+    if version != FORMAT_V3:
+        entries = [{k: v for k, v in e.items() if k != "harden"} for e in entries
+                   if e["id"] != "wps-office" and (version != FORMAT or "authenticode" not in e)]
     require(entries, "empty legacy catalog")
-    return {**catalog, "entries": entries}
+    return {"schema": catalog["schema"], "entries": entries}
+
+
+def projected_approvals(projected, approved):
+    return sorted({e["id"] for e in projected["entries"]} & set(approved))
 
 
 def validate(catalog, approved, version):
     require(version in FORMATS, "unknown catalog format")
+    require(version == FORMAT_V4 or "detections" not in catalog, "unsupported alert format")
+    ids = {e["id"] for e in catalog["entries"]}
+    for alert in catalog.get("detections", []):
+        require(set(alert) == {"id","label","source","detect"} and alert["id"] not in ids
+                and alert["id"] not in approved and isinstance(alert["detect"],dict)
+                and set(alert["detect"]) == {"defenderAnyOf","minEvents"},
+                "unexpected alert data or approval")
+        ids.add(alert["id"])
     for rule in catalog["entries"]:
+        require("detect" not in rule and rule["id"] != "kingsoft-antivirus",
+                "alert in executable rules")
+        if {"aliases", "regex", "exclude"}.intersection(rule):
+            require(version == FORMAT_V4 and rule["id"] not in approved
+                    and rule["id"] not in {"wps-office", "pdf-view", "manualz-pdf", "pdf-prime"}
+                    and set(rule) <= {"id", "label", "source", "names", "aliases", "regex", "exclude"},
+                    "display matches must be v4 detection-only rules")
+            if "aliases" in rule:
+                require(isinstance(rule["aliases"], list) and 1 <= len(rule["aliases"]) <= 32
+                        and all(isinstance(a, str) and 3 <= len(a) <= 100 for a in rule["aliases"]),
+                        "invalid aliases")
+            if "regex" in rule:
+                require(isinstance(rule["regex"], str) and 3 <= len(rule["regex"]) <= 192,
+                        "invalid display regex")
+            if "exclude" in rule:
+                # The pinned Rust validator checks membership in the regex.
+                # Do not evaluate contributor patterns in the signing service.
+                excluded = rule["exclude"]
+                require("regex" in rule and isinstance(excluded, list) and 1 <= len(excluded) <= 32
+                        and all(isinstance(n, str) and 3 <= len(n) <= 100 for n in excluded),
+                        "invalid display exclusions")
+                keys = {n.lower() for n in excluded}
+                require(len(keys) == len(excluded) and keys.isdisjoint(
+                    n.lower() for field in ("aliases", "names") for n in rule.get(field, [])),
+                    "duplicate or conflicting display exclusion")
+        if "removeIf" in rule:
+            condition = rule["removeIf"]
+            require(version == FORMAT_V4 and rule.get("hashes") and isinstance(condition,dict)
+                    and set(condition) == {"scope", "bytes"}
+                    and condition["scope"] in ("appData","installer")
+                    and (condition["scope"] != "appData" or rule.get("folders"))
+                    and type(condition["bytes"]) is int and 68 <= condition["bytes"] <= 2**53-1,
+                    "invalid file condition")
         if rule["id"] == "wps-office":
-            require(version == FORMAT_V3 and not rule.get("hashes") and not rule.get("harden"),
-                    "WPS Office is a v3 inventory-only rule")
+            require(version in (FORMAT_V3, FORMAT_V4) and not rule.get("hashes") and not rule.get("harden"),
+                    "WPS Office is inventory-only in signed feeds")
         if "authenticode" in rule:
             require(version != FORMAT and isinstance(rule["authenticode"], dict)
                     and not rule.get("hashes"), "invalid detection-only Authenticode rule")
         if "harden" in rule:
-            require(version == FORMAT_V3 and rule.get("hashes")
+            require(version in (FORMAT_V3, FORMAT_V4) and rule.get("hashes")
                     and isinstance(rule["harden"], list) and rule["harden"],
-                    "hardening requires a v3 hash rule")
+                    "hardening requires a compatible hash rule")
     ids = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
     require(set(approved) <= ids, "cannot approve a missing or hashless product")
 
@@ -97,7 +157,9 @@ def previous(path, public_hex):
     require(feeds and list(feeds) == list(FORMATS)[:len(feeds)], "incomplete signing ledger")
     full = feeds[next(reversed(feeds))]
     for version, data in feeds.items():
-        require(data == {**full, "format": version, "catalog": project(full["catalog"], version)},
+        projected = project(full["catalog"], version)
+        require(data == {**full, "format": version, "catalog": projected,
+                         "approved": projected_approvals(projected, full["approved"])},
                 "saved catalogs disagree")
     return record, full
 
@@ -238,13 +300,15 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
     missing = [v for v, key in FORMATS.items() if key not in record]
     if missing:
-        validate(catalog, allowed, FORMAT_V3)
+        validate(catalog, allowed, FORMAT_V4)
         private = credential(pub)
         for version in missing:
-            record[FORMATS[version]] = encode(private, project(catalog, version), allowed,
-                                              sequence, now, version)
+            projected = project(catalog, version)
+            approvals = projected_approvals(projected, allowed)
+            record[FORMATS[version]] = encode(private, projected, approvals, sequence, now, version)
         # Reserve all signatures before any network writes. A retry after a
         # crash or a format upgrade reuses every existing signed byte.
         persist(path, record)
-        print(f"Signed sequence {sequence}, {len(catalog['entries'])} rules, {len(allowed)} reviewed products.")
+        count = len(catalog["entries"]) + len(catalog.get("detections", []))
+        print(f"Signed sequence {sequence}, {count} rules, {len(allowed)} reviewed products.")
     return public_data, *(record[k].encode() for k in FORMATS.values()), now

@@ -68,15 +68,15 @@ fn registrations(
                 // Machine policy reports the actual outcome separately.
                 continue;
             }
-            if let Some(r) = index.registered(if office { "WPS Office" } else { &name })
-                && !report.hits.iter().any(|h| h.label == r.label)
+            if let Some(hit) = index.registration(if office { "WPS Office" } else { &name })
+                && !report.hits.iter().any(|h| h.label == hit.label)
             {
                 if office && hive != "HKLM" {
                     report
                         .notes
                         .push("WPS | per-user registration | registration retained".into());
                 }
-                report.hits.push(Hit::registered(r));
+                report.hits.push(hit);
             }
         }
     }
@@ -411,6 +411,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         wps,
     );
     if let Some(profiles) = profiles {
+        crate::alerts::report(&mut log, &catalog.detections)?;
         report.scope = "machine registrations and signed applications".into();
         log.process(&[report], workers)?;
         if wps {

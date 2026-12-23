@@ -22,6 +22,98 @@ fn signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Authentico
         .map_err(D::Error::custom)
 }
 
+// A condition can only narrow an otherwise approved exact hash match.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileScope {
+    Installer,
+    AppData,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveIf {
+    pub scope: FileScope,
+    pub bytes: u64,
+}
+
+fn removal_condition<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RemoveIf>, D::Error> {
+    use serde::de::Error;
+    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
+    if !raw.get().starts_with('{') {
+        return Err(D::Error::custom("removeIf must be an object"));
+    }
+    serde_json::from_str(raw.get())
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
+// Observation rules are never deserialized into a Rule. There is no field
+// for a path, command, executable, permission change or hash in this type.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Detection {
+    pub id: String,
+    pub label: String,
+    #[serde(deserialize_with = "alert_condition")]
+    pub detect: AlertCondition,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AlertCondition {
+    pub defender_any_of: Vec<String>,
+    pub min_events: u16,
+}
+
+fn alert_condition<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AlertCondition, D::Error> {
+    use serde::de::Error;
+    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
+    if !raw.get().starts_with('{') {
+        return Err(D::Error::custom("detect must be an object"));
+    }
+    serde_json::from_str(raw.get()).map_err(D::Error::custom)
+}
+
+const KINGSOFT_ALERT: &str = "PUA:Win32/KingSoft";
+impl Detection {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !evidence(&self.source)
+            || !(1..=64).contains(&self.id.len())
+            || !self.id.split('-').all(|p| {
+                !p.is_empty()
+                    && p.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            })
+            || self.detect.defender_any_of.is_empty()
+            || !(1..=128).contains(&self.detect.min_events)
+            || !unique(&self.detect.defender_any_of, 8, |name| {
+                name.strip_prefix("PUA:Win32/").is_some_and(|family| {
+                    (1..=80).contains(&family.len())
+                        && family.as_bytes()[0].is_ascii_alphanumeric()
+                        && family
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._!-".contains(&b))
+                })
+            })
+        {
+            return Err("expected exact Windows PUA alert names and a positive threshold");
+        }
+        if !literal(&self.id)
+            || !literal(&self.label)
+            || self
+                .detect
+                .defender_any_of
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(KINGSOFT_ALERT))
+        {
+            return Err("invalid or reserved alert identity");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
@@ -29,6 +121,24 @@ pub struct Rule {
     pub label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "display_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub aliases: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "string_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub regex: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "display_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub exclude: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -37,7 +147,7 @@ pub struct Rule {
     pub hashes: Vec<String>,
     #[serde(
         default,
-        deserialize_with = "filename",
+        deserialize_with = "string_field",
         skip_serializing_if = "Option::is_none"
     )]
     pub hash_filename: Option<String>,
@@ -49,6 +159,12 @@ pub struct Rule {
     pub authenticode: Option<Authenticode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harden: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "removal_condition",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub remove_if: Option<RemoveIf>,
     pub source: String,
 }
 
@@ -57,10 +173,22 @@ pub struct Rule {
 pub struct Library {
     pub schema: u8,
     pub entries: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detections: Vec<Detection>,
 }
 
-fn filename<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+fn string_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
+}
+
+fn display_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::<String>::deserialize(d)?;
+    if names.is_empty() {
+        return Err(serde::de::Error::custom(
+            "omit empty aliases or exclude lists",
+        ));
+    }
+    Ok(names)
 }
 
 fn literal(s: &str) -> bool {
@@ -77,19 +205,23 @@ fn literal(s: &str) -> bool {
         && !s.contains("..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ._()+,-".contains(&b))
-        && ![
-            "wps",
-            "kingsoft",
-            "antivirus",
-            "anti-virus",
-            "anti virus",
-            "defender",
-            "security",
-            "manualzpdf",
-            "pdfprime",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
+        && !reserved(&lower)
+}
+
+fn reserved(lower: &str) -> bool {
+    [
+        "wps",
+        "kingsoft",
+        "antivirus",
+        "anti-virus",
+        "anti virus",
+        "defender",
+        "security",
+        "manualzpdf",
+        "pdfprime",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 fn path(s: &str) -> bool {
     s.split('/').count() <= 4 && s.split('/').all(literal)
@@ -182,10 +314,115 @@ fn product_key(value: &str) -> String {
         .collect()
 }
 
+// Check the actual display string too. An expression must never widen the
+// set of names that can be supplied literally, even using character classes.
+pub(crate) fn display_allowed(name: &str) -> bool {
+    if !(3..=100).contains(&name.len()) || !literal(name) {
+        return false;
+    }
+    let key = product_key(name);
+    key.len() >= 3 && literal(&key) && !key.contains("pdfview")
+}
+
+// Keep pattern evaluation bounded and independent of file and command paths.
+// The first three literal characters also select the candidate bucket.
+pub(crate) fn display_pattern(raw: &str) -> Result<(String, regex_lite::Regex), &'static str> {
+    if raw.len() > 192 || !raw.bytes().all(|b| (32..=126).contains(&b)) {
+        return Err("regex must be at most 192 printable ASCII characters");
+    }
+    let key = product_key(raw);
+    if reserved(&key) || key.contains("pdfview") {
+        return Err("reserved display name in regex");
+    }
+    let body = raw.strip_prefix("(?i)").unwrap_or(raw);
+    let body = body.strip_prefix('^').unwrap_or(body);
+    let prefix = body
+        .get(..3)
+        .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .ok_or("start regex with three literal letters or digits, e.g. Example[ -]?Cleaner")?;
+    // No embedded flag changes, assertions or named captures. Non-capturing
+    // groups are allowed. The caller also checks the prefix before matching.
+    if body.replace("(?:", "").contains("(?") {
+        return Err("unsupported regex group or flag");
+    }
+    let re = regex_lite::RegexBuilder::new(&format!(r"\A(?:{body})\z"))
+        .case_insensitive(true)
+        .nest_limit(12)
+        .size_limit(32 * 1024)
+        .build()
+        .map_err(|_| "invalid or too complex display-name regex")?;
+    if re.is_match("") {
+        return Err("regex cannot match the empty string");
+    }
+    Ok((prefix.to_ascii_lowercase(), re))
+}
+
 impl Rule {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !evidence(&self.source) {
             return Err("an HTTPS evidence URL is required");
+        }
+        if !self.exclude.is_empty() && self.regex.is_none() {
+            return Err("exclude needs a display-name regex on the same rule");
+        }
+        let display_only = !self.aliases.is_empty() || self.regex.is_some();
+        if display_only {
+            if !self.folders.is_empty()
+                || !self.markers.is_empty()
+                || !self.hashes.is_empty()
+                || self.hash_filename.is_some()
+                || self.authenticode.is_some()
+                || self.remove_if.is_some()
+                || !self.harden.is_empty()
+                || !display_allowed(&self.label)
+                || !literal(&self.id)
+                || self.id == "pdf-view"
+            {
+                return Err("aliases and regex belong only on ordinary display-name rules");
+            }
+            if !unique(&self.aliases, 32, display_allowed)
+                || !self.names.iter().all(|n| display_allowed(n))
+                || self
+                    .aliases
+                    .iter()
+                    .any(|a| self.names.iter().any(|n| a.eq_ignore_ascii_case(n)))
+            {
+                return Err("unsafe or duplicate alias or name");
+            }
+            if let Some(raw) = &self.regex {
+                let (prefix, pattern) = display_pattern(raw)?;
+                if !std::iter::once(&self.label)
+                    .chain(&self.names)
+                    .chain(&self.aliases)
+                    .any(|s| s.to_ascii_lowercase().starts_with(&prefix))
+                {
+                    return Err("regex prefix must match the label, a name or an alias");
+                }
+                if !unique(&self.exclude, 32, |value| {
+                    display_allowed(value)
+                        && value.to_ascii_lowercase().starts_with(&prefix)
+                        && pattern.is_match(value)
+                        && !self
+                            .names
+                            .iter()
+                            .chain(&self.aliases)
+                            .any(|name| name.eq_ignore_ascii_case(value))
+                }) {
+                    return Err(
+                        "exclude needs up to 32 unique regex matches, separate from names and aliases",
+                    );
+                }
+            }
+        }
+        if let Some(condition) = &self.remove_if
+            && (self.hashes.is_empty()
+                || self.authenticode.is_some()
+                || !(68..=9_007_199_254_740_991).contains(&condition.bytes)
+                || (condition.scope == FileScope::AppData && self.folders.is_empty()))
+        {
+            return Err(
+                "removeIf requires hashes, a scope, an exact file size and folders for appData",
+            );
         }
         // Only inventory comes from the feed. A workstation uninstall is a
         // separate built-in policy and never executes commands from JSON.
@@ -299,7 +536,11 @@ impl Rule {
             if a.filename.contains('/') || !exe(&a.filename) {
                 return Err("expected an exact executable filename");
             }
-        } else if self.names.is_empty() && self.markers.is_empty() && self.hashes.is_empty() {
+        } else if !display_only
+            && self.names.is_empty()
+            && self.markers.is_empty()
+            && self.hashes.is_empty()
+        {
             return Err("entry has no detection evidence");
         }
         Ok(())
@@ -311,12 +552,16 @@ impl Library {
             return Err("catalog exceeds 256 KiB".into());
         }
         let lib: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        if lib.schema != 1 || !(1..=512).contains(&lib.entries.len()) {
+        if lib.schema != 1
+            || lib.entries.is_empty()
+            || lib.entries.len() + lib.detections.len() > 512
+        {
             return Err("invalid schema or rule count".into());
         }
         let mut ids = HashSet::new();
         let mut hashes = HashSet::new();
         let mut names = HashMap::new();
+        let mut patterns = HashSet::new();
         let mut signed_filenames = HashSet::new();
         let mut pairs = 0usize;
         for r in &lib.entries {
@@ -332,10 +577,21 @@ impl Library {
             if !r.hashes.iter().all(|h| hashes.insert(h)) {
                 return Err(format!("{}: duplicate hash across products", r.id));
             }
-            for n in &r.names {
+            if let Some(raw) = &r.regex
+                && (!patterns.insert(raw.to_ascii_lowercase()) || patterns.len() > 128)
+            {
+                return Err(format!(
+                    "{}: duplicate regex or more than 128 patterns",
+                    r.id
+                ));
+            }
+            // Legacy variants of the same product can share an exact name.
+            // Extended rules must never shadow another rule, even by label.
+            let extended = !r.aliases.is_empty() || r.regex.is_some();
+            for n in r.names.iter().chain(&r.aliases) {
                 if names
-                    .insert(n.to_ascii_lowercase(), &r.label)
-                    .is_some_and(|old| old != &r.label)
+                    .insert(n.to_ascii_lowercase(), (&r.label, extended))
+                    .is_some_and(|(label, prior)| prior || extended || label != &r.label)
                 {
                     return Err(format!("{}: ambiguous display name {n}", r.id));
                 }
@@ -345,6 +601,19 @@ impl Library {
                 return Err("too many folder and marker combinations".into());
             }
         }
+        let mut alerts = HashSet::new();
+        for r in &lib.detections {
+            r.validate().map_err(|e| format!("{}: {e}", r.id))?;
+            if !ids.insert(&r.id)
+                || !r
+                    .detect
+                    .defender_any_of
+                    .iter()
+                    .all(|n| alerts.insert(n.to_ascii_lowercase()))
+            {
+                return Err("duplicate ID or ambiguous PUA alert".into());
+            }
+        }
         Ok(lib)
     }
 }
@@ -352,6 +621,80 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_rules_cannot_become_cleanup_actions() {
+        use serde_json::{Value, json};
+        let alert = json!({
+            "id": "sample-alert", "label": "Sample alert",
+            "detect": {"defenderAnyOf": ["PUA:Win32/Example"], "minEvents": 1},
+            "source": "https://example.org/alert"
+        });
+        let base = json!({"schema":1,"entries":[{"id":"viewer","label":"Viewer","names":["Viewer"],"source":"https://example.org/viewer"}],"detections":[alert.clone()]});
+        let parse = |v: &Value| Library::parse(&serde_json::to_vec(v).unwrap());
+        parse(&base).unwrap();
+        for (key, value) in [
+            ("id", json!("kingsoft-antivirus")),
+            ("hashes", json!(["0".repeat(64)])),
+            ("harden", json!(["Local/Viewer"])),
+            ("folders", json!(["Viewer"])),
+            ("names", json!(["Viewer"])),
+            ("script", json!("example")),
+            ("removeIf", json!({"scope":"installer","bytes":68})),
+            ("detect", json!([["PUA:Win32/Example"], 1])),
+            ("detect", json!({"defenderAnyOf":["*"],"minEvents":1})),
+            (
+                "detect",
+                json!({"defenderAnyOf":["PUA:Win32/Example"],"minEvents":0}),
+            ),
+            (
+                "detect",
+                json!({"defenderAnyOf":["PUA:Win32/KingSoft"],"minEvents":1}),
+            ),
+            (
+                "detect",
+                json!({"defenderAnyOf":["PUA:Win32/Example"],"minEvents":1,"command":"example"}),
+            ),
+        ] {
+            let mut bad = base.clone();
+            bad["detections"][0][key] = value;
+            assert!(parse(&bad).is_err(), "{key}");
+        }
+        let mut bad = base.clone();
+        bad["detections"] = json!([alert.clone(), alert.clone()]);
+        assert!(parse(&bad).is_err());
+        bad = base.clone();
+        bad["entries"][0] = alert;
+        assert!(parse(&bad).is_err());
+        bad["entries"][0].as_object_mut().unwrap().remove("detect");
+        bad["entries"][0]["id"] = json!("kingsoft-antivirus");
+        bad["entries"][0]["hashes"] = json!(["b".repeat(64)]);
+        bad["detections"] = json!([]);
+        assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn file_conditions_require_real_hashes_and_valid_fields() {
+        use serde_json::{Value, json};
+        let mut r = json!({"id":"viewer","label":"Viewer","names":["Viewer"],"source":"https://example.org/viewer","removeIf":{"scope":"installer","bytes":68}});
+        let valid = |v: &Value| {
+            serde_json::from_slice::<Rule>(&serde_json::to_vec(v).unwrap())
+                .is_ok_and(|r| r.validate().is_ok())
+        };
+        assert!(!valid(&r));
+        r["hashes"] = json!(["a".repeat(64)]);
+        assert!(valid(&r));
+        for condition in [
+            json!(null),
+            json!({"scope":"appData","bytes":68}),
+            json!({"scope":"any","bytes":68}),
+            json!({"scope":"installer","bytes":0}),
+            json!({"scope":"installer","bytes":68,"run":true}),
+        ] {
+            r["removeIf"] = condition;
+            assert!(!valid(&r));
+        }
+    }
 
     #[test]
     fn hardening_is_scoped_to_the_hashed_product() {

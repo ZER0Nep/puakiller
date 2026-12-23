@@ -9,6 +9,16 @@ Library cleanup **permanently deletes** EXEs that match approved hashes. Name ma
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
 
+### Rule conditions in the v2.1.8
+
+Both editions validate [JSON rules](../library/README.md#json-rules-in-the-v218). An optional `removeIf` narrows a reviewed hash match by scan location and exact file size. The complete rule must match its approval. A failed condition leaves the file intact.
+
+[Aliases and regex](../library/README.md#match-app-names) match only the Installed Apps display names already read by the scanner. Exact matches take priority. `exclude` filters only the regex in its own rule before overlapping matches are counted. Up to 128 bounded expressions are indexed by their first three characters. Patterns are compiled before scanning. Matches log `REVIEW ONLY` with the match type. They carry no file path or removal permission.
+
+When `detect` rules exist, SYSTEM reads the threat name from up to 1,024 recent Defender events (ID 1116) over seven days. `ALERT HISTORY` shows coverage. A match counts as a review item. A past alert cannot establish what is installed today or trigger file removal.
+
+The online edition uses the signed v4 feed from v2.1.8 onward. Older editions keep their compatible feeds.
+
 ### Workstation policy
 
 SYSTEM attempts to uninstall machine-wide WPS Office or Kingsoft Office. It checks the product and publisher, then requires a matching Windows Installer registration or a signed, administrator-controlled WPS uninstaller under Program Files with a registered quiet command. Open editors, unsupported packages and unconfirmed removals are logged.
@@ -47,7 +57,7 @@ From the repo root, set `PUA_RELEASE` below to the version without the `v`.
 docker build -t pua-builder:1.100.1 rust/build
 mkdir -p rust/.cargo-cache rust/target
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust pua-builder:1.100.1 cargo fetch --locked
-docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.6 pua-builder:1.100.1 python3 build/release.py
+docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt no-new-privileges -v "$PWD:/work" -e CARGO_HOME=/work/rust/.cargo-cache -w /work/rust -e PUA_RELEASE=2.1.8 pua-builder:1.100.1 python3 build/release.py
 (cd rust/target/bundle && sha256sum -c SHA256SUMS.txt)
 ```
 

@@ -137,6 +137,30 @@ class ApprovalGate(unittest.TestCase):
 
 
 class SignedLedger(unittest.TestCase):
+    def test_display_matches_are_v4_only_and_never_approved(self):
+        fixed = rule("viewer")
+        base = {"id":"demo", "label":"Demo", "source":"https://example.org/demo"}
+        aliases = {**base, "names":["Demo"], "aliases":["Demo Plus"]}
+        pattern = {**base, "id":"demo-two", "regex":"Demo [0-9]+", "exclude":["Demo 5"]}
+        update = catalog(fixed, aliases, pattern)
+        s.validate(update, ["viewer"], s.FORMAT_V4)
+        for bad in [aliases | {"exclude":["Demo"]},pattern | {"exclude":[]},
+                    pattern | {"exclude":["Demo 5","demo 5"]},pattern | {"names":["DEMO 5"]}]:
+            with self.assertRaises(RuntimeError):
+                s.validate(catalog(fixed, bad), ["viewer"], s.FORMAT_V4)
+        for version in (s.FORMAT, s.FORMAT_V2, s.FORMAT_V3):
+            older = s.project(update, version)
+            self.assertEqual(older, catalog(fixed, {**base, "names":["Demo"]}))
+            s.validate(older, ["viewer"], version)
+            with self.assertRaises(RuntimeError):
+                s.validate(update, ["viewer"], version)
+        for entry in (aliases, pattern):
+            with self.assertRaises(RuntimeError):
+                s.validate(update, [entry["id"]], s.FORMAT_V4)
+            for extra in ({"hashes":["0"*64]}, {"harden":["Local/Demo"]}, {"command":"x"}):
+                with self.assertRaises(RuntimeError):
+                    s.validate(catalog(fixed, entry | extra), ["viewer"], s.FORMAT_V4)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -210,14 +234,15 @@ class SignedLedger(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.prepare(NOW - 301)
         self.assertEqual(s.REFRESH, 14*86400)
-        raw, data, v2, v3, issued = self.prepare(NOW + s.REFRESH - 1)
+        raw, data, v2, v3, v4, issued = self.prepare(NOW + s.REFRESH - 1)
         self.assertEqual((json.loads(raw), data, issued), (self.lib, self.envelope.encode(), NOW))
         self.assertEqual(v2, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V2).encode())
         self.assertEqual(v3, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
-        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, v3, issued))
+        self.assertEqual(v4, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V4).encode())
+        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, v3, v4, issued))
         self.credential.assert_called_once_with(self.pub)
         self.credential.reset_mock()
-        _, renewed, renewed_v2, renewed_v3, issued = self.prepare(NOW + s.REFRESH)
+        _, renewed, renewed_v2, renewed_v3, renewed_v4, issued = self.prepare(NOW + s.REFRESH)
         self.assertEqual(issued, NOW + s.REFRESH)
         self.assertNotEqual(data, renewed)
         record, payload = s.previous(self.path, self.pub)
@@ -226,7 +251,7 @@ class SignedLedger(unittest.TestCase):
         self.assertEqual(record["envelope"].encode(), renewed)
         self.assertEqual(record["envelope_v2"].encode(), renewed_v2)
         self.assertEqual(record["envelope_v3"].encode(), renewed_v3)
-        self.assertEqual(self.prepare(issued + 5)[1:4], (renewed, renewed_v2, renewed_v3))
+        self.assertEqual(self.prepare(issued + 5)[1:5], (renewed, renewed_v2, renewed_v3, renewed_v4))
         self.credential.assert_called_once_with(self.pub)
 
     def test_v1_to_v3_preserves_existing_approvals_and_exact_retry(self):
@@ -244,7 +269,8 @@ class SignedLedger(unittest.TestCase):
         self.assertEqual(first, (
             raw, s.encode(self.key, self.lib, {"viewer"}, 9, NOW + 1).encode(),
             s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V2).encode(),
-            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V3).encode(), NOW + 1))
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V3).encode(),
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V4).encode(), NOW + 1))
         self.assertEqual(self.prepare(NOW + 60, EDIT, updated), first)
         self.credential.assert_called_once_with(self.pub)
         renewed = self.prepare(NOW + 1 + s.REFRESH, EDIT)
@@ -281,13 +307,64 @@ class SignedLedger(unittest.TestCase):
             full, self.envelope.encode(), self.record["envelope_v2"].encode(), NOW))
         self.assertEqual(files[3], s.encode(self.key, full, {"viewer"}, 8, NOW, s.FORMAT_V3).encode())
         self.assertEqual(self.prepare(NOW + 60), files)
-        self.state["signed_format"] = s.FORMAT_V3
+        self.state["signed_format"] = s.FORMAT_V4
         complete = json.loads(self.path.read_bytes())
-        for field in ("envelope", "envelope_v2", "envelope_v3"):
+        for field in ("envelope", "envelope_v2", "envelope_v3", "envelope_v4"):
             self.path.write_text(json.dumps({k: v for k, v in complete.items() if k != field}))
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 self.prepare(NOW + 90)
         self.credential.assert_called_once_with(self.pub)
+
+    def test_v4_alerts_never_approved_and_gated_rules_never_widen_on_legacy(self):
+        alert = {"id":"example-alert", "label":"Example", "source":"https://example.org/alert",
+                 "detect":{"defenderAnyOf":["PUA:Win32/Example"],"minEvents":1}}
+        entry = rule("viewer") | {"removeIf":{"scope":"installer","bytes":68}}
+        keep = rule("reader", "2")
+        update = catalog(entry, keep) | {"detections":[alert]}
+        self.assertFalse(s.same_scope(entry, rule("viewer")))
+        for invalid in [update, update | {"detections":[alert | {"hashes":["c"*64]}]}]:
+            with self.assertRaises(RuntimeError):
+                s.validate(invalid, {"example-alert"}, s.FORMAT_V4)
+        with self.assertRaises(RuntimeError):
+            s.validate(update | {"detections":[alert | {"harden":["Local/Example"]}]},
+                       set(), s.FORMAT_V4)
+        for version in (s.FORMAT,s.FORMAT_V2,s.FORMAT_V3):
+            with self.assertRaises(RuntimeError):
+                s.validate(update,set(),version)
+            with self.assertRaises(RuntimeError):
+                s.validate(catalog(entry,keep),set(),version)
+        before = {"viewer": OLD, "reader": OTHER}
+        trees = history({HEAD: {**before, "viewer": NEW, "example-alert": OTHER}, BASE: before})
+        routes = reviewed_merge(HEAD, {"viewer": NEW, "example-alert": OTHER})
+        def git(command, *args):
+            if command == "show":
+                return self.pub.encode()
+            return trees(command, *args)
+        raw = (s.compact(update)+"\n").encode()
+        with patch.object(s.time,"time",return_value=NOW+1):
+            files=s.prepare(self.path,self.cfg,self.state,HEAD,EDIT,raw,git,
+                            lambda path:routes[path.split("?")[0]],"fixture")
+        for encoded in files[1:4]:
+            projected=json.loads(json.loads(encoded)["payload"])
+            self.assertEqual(projected["catalog"],catalog(keep))
+            self.assertEqual(projected["approved"],[])
+        _, live=s.previous(self.path,self.pub)
+        self.assertEqual((live["catalog"],live["approved"],live["format"]),(update,["viewer"],s.FORMAT_V4))
+        self.assertEqual(self.prepare(NOW+2,EDIT,update),files)
+
+    def test_v3_to_v4_retains_the_original_approvals(self):
+        self.install_v2()
+        v3=self.prepare(NOW+1)
+        record=json.loads(self.path.read_bytes())
+        del record["envelope_v4"]
+        self.path.write_text(json.dumps(record))
+        self.state["signed_format"]=s.FORMAT_V3
+        upgraded=self.prepare(NOW+2)
+        self.assertEqual(upgraded,v3)
+        self.state["signed_format"]=s.FORMAT_V4
+        self.path.write_text(json.dumps(record))
+        with self.assertRaises(RuntimeError):
+            self.prepare(NOW+3)
 
     def test_only_exact_review_can_add_or_amend_hardening(self):
         v2 = self.install_v2()
