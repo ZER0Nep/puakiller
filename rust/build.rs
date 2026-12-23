@@ -3,6 +3,24 @@ mod library;
 use library::{Detection, Library, Rule};
 use std::{env, fs, path::PathBuf, process::Command};
 
+// Build-time data only. Keep the signed v5 format readable by v2.1.9.
+// A library edit can select reviewed builds but cannot invent a deletion target.
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Setup {
+    sha256: String,
+    bytes: u64,
+    publisher: String,
+}
+
+#[derive(serde::Deserialize)]
+struct OfficeSource {
+    #[serde(default, rename = "downloadInstallers")]
+    setups: Vec<Setup>,
+    #[serde(flatten)]
+    rule: Rule,
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=PUA_RELEASE");
     let version = env::var("PUA_RELEASE").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
@@ -21,11 +39,13 @@ fn main() {
         dir,
         "src/library.rs",
         "approved.json",
+        "build/wps-approved.json",
         "build/app.rc",
         "build/app.manifest",
     ] {
         println!("cargo:rerun-if-changed={name}");
     }
+    let mut setups = Vec::new();
     let mut entries = Vec::new();
     let mut detections = Vec::new();
     for item in fs::read_dir(dir).expect("missing library/entries") {
@@ -52,8 +72,21 @@ fn main() {
             detections.push(rule);
             continue;
         }
-        let mut rule: Rule =
-            serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let mut rule: Rule = if path.file_name().unwrap() == "wps-office.json" {
+            let input: OfficeSource = serde_json::from_slice(&raw).expect("invalid WPS source");
+            let approved: Vec<Setup> =
+                serde_json::from_str(include_str!("build/wps-approved.json")).unwrap();
+            for entry in input.setups {
+                assert!(
+                    approved.contains(&entry) && !setups.contains(&entry),
+                    "unknown or duplicate WPS installer"
+                );
+                setups.push(entry);
+            }
+            input.rule
+        } else {
+            serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+        };
         if rule.id == library::INVENTORY_ID {
             assert_eq!(
                 data.as_object().unwrap().len(),
@@ -75,6 +108,11 @@ fn main() {
         rule.validate().unwrap_or_else(|e| panic!("{path:?}: {e}"));
         entries.push(rule);
     }
+    fs::write(
+        out.join("wps-setups.json"),
+        serde_json::to_vec(&setups).unwrap(),
+    )
+    .unwrap();
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     detections.sort_by(|a, b| a.id.cmp(&b.id));
     let mut data = serde_json::to_vec(&Library {

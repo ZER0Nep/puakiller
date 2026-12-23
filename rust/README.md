@@ -17,7 +17,7 @@ Both editions validate [JSON rules](../library/README.md#json-rules-in-the-v218)
 
 When `detect` rules exist, SYSTEM reads the threat name from up to 1,024 recent Defender events (ID 1116) over seven days. `ALERT HISTORY` shows coverage. A match counts as a review item. A past alert cannot establish what is installed today or trigger file removal.
 
-The online edition uses the signed v4 feed in v2.1.8. The v2.1.9 preview uses v5 for a fixed [Kingsoft Antivirus inventory entry](../library/README.md#kingsoft-and-wps-office). It checks only the Installed Apps name. The entry cannot authorize any action. Older editions keep their existing feeds.
+The online edition uses the signed v4 feed in v2.1.8. From v2.1.9, the online edition uses v5 for a fixed [Kingsoft Antivirus inventory entry](../library/README.md#kingsoft-and-wps-office). It checks only the Installed Apps name. The entry cannot authorize any action. Older editions keep their existing feeds.
 
 ### Workstation policy
 
@@ -38,7 +38,7 @@ Look for `UNINSTALLED`, `UNINSTALL FAILED` and `ACL DONE` in the log. Contribute
 | User or admin | Yours | `%LOCALAPPDATA%\PUA-Killer\Logs` |
 | LocalSystem | All registered local profiles, even signed out | `%ProgramData%\PUA-Killer\Logs` |
 
-Debug output is on by default. Launch without arguments. Both EXEs use an existing console or redirected output and write a local log. Logs may contain usernames in paths.
+Debug output is on by default. Launch without arguments for normal cleanup. Both EXEs use an existing console or redirected output and write a local log. Logs may contain usernames in paths.
 
 `DEBUG` counts rules, profiles, EXE candidates, bytes hashed and distinct products found or affected. `DONE` counts files removed, review items, skips, failures and elapsed milliseconds.
 
@@ -62,3 +62,11 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --secur
 ```
 
 </details>
+
+## Current-user WPS uninstall
+
+From v2.1.10, run `puakiller-l.exe --uninstall-wps` or `puakiller-o.exe --uninstall-wps` as the profile owner without elevation. This mode only attempts a registered classic WPS uninstall. The online build needs a verified feed. Close all WPS editors first.
+
+The registered quiet command must match the signed WPS uninstaller in that user’s Local AppData version folder with the exact `/S` switch. Success requires a zero exit code and disappearance of both the version directory and registration. Settings can remain. For unsupported packages, use [Windows Installed apps](https://www.wps.com/blog/how-to-uninstall-wps-office/).
+
+SYSTEM never launches an AppData uninstaller or changes identities. It retains partial editor cleanup and also removes [approved installer builds](../library/README.md#kingsoft-and-wps-office) under Downloads. To perform the vendor uninstall, deploy the owner command in user context before the SYSTEM cleanup.

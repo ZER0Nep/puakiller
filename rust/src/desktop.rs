@@ -74,7 +74,7 @@ fn registrations(
                 if office && hive != "HKLM" {
                     report
                         .notes
-                        .push("WPS | per-user registration | registration retained".into());
+                        .push("WPS | registration retained | run --uninstall-wps as this user for vendor uninstall".into());
                 }
                 report.hits.push(hit);
             }
@@ -138,6 +138,7 @@ fn scan_installers(
     index: &Index<'_>,
     dir: &Path,
     recursive: bool,
+    wps_home: Option<&Path>,
     report: &mut Report,
     workers: usize,
 ) {
@@ -147,14 +148,18 @@ fn scan_installers(
         report.notes.push(format!("ABSENT | {}", dir.display()));
         return;
     }
-    match scan::installers_with_stats(index, dir, workers, recursive) {
+    let result = match wps_home {
+        Some(home) => scan::profile_downloads(index, home, workers),
+        None => scan::installers_with_stats(index, dir, workers, recursive),
+    };
+    match result {
         Ok(result) => append_scan(report, result),
         Err(e) => skip(report, dir.display(), e),
     }
 }
 
 enum InstallerRoots<'a> {
-    RegisteredProfile(&'a Path),
+    RegisteredProfile(&'a Path, bool),
     CurrentDownloads(Option<PathBuf>),
 }
 
@@ -176,7 +181,7 @@ fn scan_locations(
     }
     append_scan(report, scan::folders_with_stats(index, &safe, workers));
     match installers {
-        InstallerRoots::RegisteredProfile(home) => {
+        InstallerRoots::RegisteredProfile(home, wps) => {
             // Only literal children of the already validated local ProfileList
             // home. Never resolve a user's shell folder overrides under SYSTEM.
             for name in [
@@ -187,11 +192,12 @@ fn scan_locations(
                 "Pictures",
                 "Videos",
             ] {
-                scan_installers(index, &home.join(name), true, report, workers);
+                let wps_home = (wps && name == "Downloads").then_some(home);
+                scan_installers(index, &home.join(name), true, wps_home, report, workers);
             }
         }
         InstallerRoots::CurrentDownloads(Some(dir)) => {
-            scan_installers(index, &dir, false, report, workers);
+            scan_installers(index, &dir, false, None, report, workers);
         }
         InstallerRoots::CurrentDownloads(None) => {
             skip(report, "Downloads", "known folder unavailable");
@@ -233,7 +239,7 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
     scan_locations(
         index,
         &roots,
-        InstallerRoots::RegisteredProfile(home),
+        InstallerRoots::RegisteredProfile(home, wps),
         &mut report,
         workers,
     );
@@ -322,11 +328,15 @@ enum CatalogSource {
 }
 
 pub fn run(edition: crate::Edition) -> io::Result<u8> {
-    if std::env::args_os().len() != 1 {
-        return Err(io::Error::other(
-            "No arguments supported. Launch the EXE directly.",
-        ));
-    }
+    let mut args = std::env::args_os().skip(1);
+    let owner = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(arg), None) if arg == "--uninstall-wps" => {
+            session::require_standard_user()?;
+            true
+        }
+        _ => return Err(io::Error::other("Expected no arguments or --uninstall-wps")),
+    };
     let catalog_for_run = match edition {
         crate::Edition::Offline => CatalogSource::Embedded,
         #[cfg(feature = "online")]
@@ -382,6 +392,20 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         Some(reviewed) => Index::build(&catalog.entries, reviewed),
         None => Index::new(&catalog.entries),
     };
+    #[cfg(feature = "online")]
+    let trusted = checkpoint.get().is_some() || offline;
+    #[cfg(not(feature = "online"))]
+    let trusted = true;
+    if owner {
+        if trusted && index.wps_inventory() {
+            crate::wps::uninstall_current(&mut log, &base)?;
+        } else {
+            log.uninstall_result(Err(io::Error::other(
+                "WPS policy unavailable or feed untrusted",
+            )))?;
+        }
+        return log.finish(index.rule_count(), 1, 0);
+    }
     let mut report = Report::default();
     let mut machine_roots = Vec::new();
     for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {
@@ -396,12 +420,6 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &mut report,
         scan::program_files(&index, &machine_roots, workers),
     );
-    // The checkpoint is acquired only after validating the live feed.
-    // On any fallback even the built-in policy is detection only.
-    #[cfg(feature = "online")]
-    let trusted = checkpoint.get().is_some() || offline;
-    #[cfg(not(feature = "online"))]
-    let trusted = true;
     let wps = system && trusted && index.wps_inventory();
     registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
@@ -533,7 +551,7 @@ mod tests {
         scan_locations(
             &index,
             &[],
-            InstallerRoots::RegisteredProfile(&home),
+            InstallerRoots::RegisteredProfile(&home, false),
             &mut system,
             2,
         );
@@ -589,7 +607,7 @@ mod tests {
         scan_locations(
             &Index::build(&[], Vec::new()),
             &[],
-            InstallerRoots::RegisteredProfile(&home),
+            InstallerRoots::RegisteredProfile(&home, false),
             &mut report,
             1,
         );

@@ -42,7 +42,7 @@ pub enum Edition {
 
 #[cfg(windows)]
 pub fn run(edition: Edition) -> std::process::ExitCode {
-    // One foreground invocation, no terminal, options, or interactive UI.
+    // One foreground invocation, no terminal or interactive UI.
     session::connect_output();
     match desktop::run(edition) {
         Ok(code) => std::process::ExitCode::from(code),

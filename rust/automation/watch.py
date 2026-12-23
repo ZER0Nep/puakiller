@@ -193,6 +193,9 @@ def publish(head, entries, version, out):
                 "installations. For classic per-user Kingsoft WPS, SYSTEM permanently removes only "
                 "verified editor EXEs across local profiles, even when signed out. This is partial "
                 "cleanup. Settings, registration and updaters may remain. Store apps are excluded. "
+                "SYSTEM also permanently removes approved WPS installers in profile Downloads trees "
+                "after matching size, SHA-256 and Authenticode. Run either EXE with `--uninstall-wps` "
+                "as the non-elevated owner for a verified current-user quiet uninstall. "
                 "SYSTEM protects missing, approved AppData folders across all validated profiles. "
                 "Existing folder permissions stay unchanged. [ACL rules](https://github.com/TOTH-INC/puakiller/"
                 "tree/"+tag+"/library#reinstall-protection-acls)\n\n"+marker

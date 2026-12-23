@@ -64,6 +64,7 @@ struct Action<'a> {
     hash: &'a str,
     description: String,
     editor: bool,
+    setup_home: Option<&'a Path>,
 }
 
 pub struct Run {
@@ -178,6 +179,7 @@ impl Run {
                     hash,
                     description,
                     editor: hit.is_editor(),
+                    setup_home: hit.setup_home(),
                 });
             }
         }
@@ -405,7 +407,14 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     let src = job.path;
     // The verified content hash survives closing the Authenticode read handle.
     // Re-pin the exact tree before the exclusive hash and disposition.
-    let _pins = if job.editor {
+    let _pins = if let Some(home) = job.setup_home {
+        if !session::system()? || !scan::in_downloads(src, home) {
+            return Err(invalid(
+                "WPS installer requires LocalSystem and a profile Downloads path",
+            ));
+        }
+        crate::wps_profile::pin_ancestors(src)?
+    } else if job.editor {
         if !session::system()? {
             return Err(invalid("WPS editor removal requires LocalSystem"));
         }

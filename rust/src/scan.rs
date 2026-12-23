@@ -140,7 +140,6 @@ impl<'a> Index<'a> {
             .filter(|r| !r.harden.is_empty() && !r.hashes.is_empty() && self.reviewed.contains(r))
             .flat_map(|r| r.harden.iter().map(|p| (r.id.as_str(), p.as_str())))
     }
-    #[cfg(windows)]
     pub(crate) fn wps_inventory(&self) -> bool {
         self.active
             .iter()
@@ -364,6 +363,7 @@ enum Evidence {
     Installer(String),
     #[cfg(windows)]
     WpsEditor(String),
+    WpsSetup(String, PathBuf),
 }
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -386,6 +386,14 @@ impl Hit {
     #[cfg(windows)]
     pub(crate) fn is_editor(&self) -> bool {
         matches!(self.evidence, Evidence::WpsEditor(_))
+    }
+    #[cfg(windows)]
+    pub(crate) fn setup_home(&self) -> Option<&Path> {
+        if let Evidence::WpsSetup(_, home) = &self.evidence {
+            Some(home)
+        } else {
+            None
+        }
     }
     fn display(rule: &Rule, kind: NameMatch) -> Self {
         Self {
@@ -424,6 +432,9 @@ impl Hit {
             Evidence::ConditionMismatch => "SHA-256 matched but removeIf condition failed",
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
+            Evidence::WpsSetup(..) => {
+                "WPS Downloads installer | SHA-256, size and Authenticode verified"
+            }
             Evidence::Installer(_) => "Installer executable matched SHA-256",
             #[cfg(windows)]
             Evidence::WpsEditor(_) => "per-user editor | Authenticode and product verified",
@@ -434,6 +445,9 @@ impl Hit {
         match &self.evidence {
             #[cfg(windows)]
             Evidence::WpsEditor(hash) => Some((&self.path, hash)),
+            Evidence::WpsSetup(hash, home) if in_downloads(&self.path, home) => {
+                Some((&self.path, hash))
+            }
             Evidence::Leftover(hash) | Evidence::Installer(hash) => Some((&self.path, hash)),
             _ => None,
         }
@@ -468,7 +482,7 @@ fn eligible(rule: &Rule, scope: crate::library::FileScope, bytes: u64) -> bool {
         .is_none_or(|c| c.scope == scope && c.bytes == bytes)
 }
 
-fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
+fn inspect(index: &Index<'_>, job: &Job<'_>, wps_home: Option<&Path>) -> Inspection {
     let path = job.path.as_path();
     if let Some((rule, folder, marker)) = job.app {
         if rule.authenticode.is_some() {
@@ -500,6 +514,9 @@ fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
             evidence,
         });
         return Ok((hit, bytes));
+    }
+    if let Some(home) = wps_home {
+        return download(index, path, home, verify_publisher);
     }
     installer(index, path)
 }
@@ -534,6 +551,18 @@ fn signed_binary(
     if installer && let Some(hit) = installer_hash(index, path, digest, bytes) {
         return Ok((Some(hit), bytes));
     }
+    signed_hit(rule, path, f, digest, bytes, verify)
+}
+
+fn signed_hit(
+    rule: &Rule,
+    path: &Path,
+    mut f: File,
+    digest: Hash,
+    bytes: u64,
+    verify: impl FnOnce(&File, &Path, &str) -> io::Result<bool>,
+) -> Inspection {
+    let signer = rule.authenticode.as_ref().expect("indexed signature");
     f.rewind()?;
     let matched = verify(&f, path, &signer.publisher)?;
     let hit = matched.then(|| Hit {
@@ -553,6 +582,7 @@ fn signed_binary(
 fn discover<'a>(
     index: &Index<'_>,
     workers: usize,
+    wps_home: Option<&Path>,
     visit: impl FnOnce(&mut dyn FnMut(Job<'a>)) -> Vec<String>,
 ) -> Results {
     let mut hits = Vec::new();
@@ -563,10 +593,11 @@ fn discover<'a>(
         128,
         |job: Job<'a>| {
             #[cfg(windows)]
-            let result = crate::cleanup::retry_locked(|| inspect(index, &job), std::thread::sleep)
-                .map(|(value, _)| value);
+            let result =
+                crate::cleanup::retry_locked(|| inspect(index, &job, wps_home), std::thread::sleep)
+                    .map(|(value, _)| value);
             #[cfg(not(windows))]
-            let result = inspect(index, &job);
+            let result = inspect(index, &job, wps_home);
             result.map_err(|e| skip(&job.path, e))
         },
         |result| {
@@ -592,7 +623,7 @@ pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
 }
 
 pub fn folders_with_stats(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
-    discover(index, workers, |submit| {
+    discover(index, workers, None, |submit| {
         visit_folders(index, roots, false, submit)
     })
 }
@@ -600,7 +631,7 @@ pub fn folders_with_stats(index: &Index<'_>, roots: &[PathBuf], workers: usize) 
 // Machine-wide roots are reserved for exact signer detections. Ordinary
 // AppData hash rules must never gain scope in Program Files.
 pub fn program_files(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
-    discover(index, workers, |submit| {
+    discover(index, workers, None, |submit| {
         visit_folders(index, roots, true, submit)
     })
 }
@@ -722,6 +753,65 @@ fn exe(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
 }
 
+#[derive(serde::Deserialize)]
+struct Setup<'a> {
+    sha256: &'a str,
+    bytes: u64,
+    publisher: &'a str,
+}
+
+fn setups() -> &'static [Setup<'static>] {
+    static TABLE: std::sync::OnceLock<Vec<Setup<'static>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/wps-setups.json")))
+            .expect("validated WPS installers")
+    })
+}
+
+pub(crate) fn in_downloads(path: &Path, home: &Path) -> bool {
+    path.strip_prefix(home.join("Downloads"))
+        .is_ok_and(|rel| exe(rel) && rel.components().all(|c| matches!(c, Component::Normal(_))))
+}
+
+fn download(
+    index: &Index<'_>,
+    path: &Path,
+    home: &Path,
+    verify: impl FnOnce(&File, &Path, &str) -> io::Result<bool>,
+) -> Inspection {
+    let (mut f, size) = open_binary(path, true)?;
+    let (digest, bytes) = read_binary(&mut f, size, true)?.expect("requested hash");
+    if let Some(rule) = setups()
+        .iter()
+        .find(|r| r.bytes == bytes && parse_hash(r.sha256) == digest)
+    {
+        if !in_downloads(path, home) || !index.wps_inventory() {
+            return Ok((None, bytes));
+        }
+        f.rewind()?;
+        if !verify(&f, path, rule.publisher)? {
+            return Err(io::Error::other("WPS installer signature not verified"));
+        }
+        return Ok((
+            Some(Hit {
+                product_id: "wps-office".into(),
+                label: "WPS Office (Kingsoft)".into(),
+                path: path.to_owned(),
+                evidence: Evidence::WpsSetup(rule.sha256.into(), home.to_owned()),
+            }),
+            bytes,
+        ));
+    }
+    if let Some(hit) = installer_hash(index, path, digest, bytes) {
+        return Ok((Some(hit), bytes));
+    }
+    // Preserve independent filename-based Authenticode detections.
+    if let Some(rule) = index.signed_rule(path) {
+        return signed_hit(rule, path, f, digest, bytes, verify);
+    }
+    Ok((None, bytes))
+}
+
 fn installer(index: &Index<'_>, path: &Path) -> Inspection {
     if let Some(rule) = index.signed_rule(path) {
         return signed_binary(index, rule, path, true, verify_publisher);
@@ -822,9 +912,28 @@ pub fn installers_with_stats(
     workers: usize,
     recursive: bool,
 ) -> io::Result<Results> {
+    walk_installers(index, root, workers, recursive, None)
+}
+
+#[cfg(windows)]
+pub(crate) fn profile_downloads(
+    index: &Index<'_>,
+    home: &Path,
+    workers: usize,
+) -> io::Result<Results> {
+    walk_installers(index, &home.join("Downloads"), workers, true, Some(home))
+}
+
+fn walk_installers(
+    index: &Index<'_>,
+    root: &Path,
+    workers: usize,
+    recursive: bool,
+    wps_home: Option<&Path>,
+) -> io::Result<Results> {
     check_path(root)?;
     let first = fs::read_dir(root)?;
-    Ok(discover(index, workers, |submit| {
+    Ok(discover(index, workers, wps_home, |submit| {
         let mut notes = Vec::new();
         let mut pending = Vec::new();
         let mut dir = root.to_owned();
@@ -881,6 +990,74 @@ pub fn installers_with_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wps_setup_requires_literal_downloads_and_exact_bytes() {
+        let home = fixture("wps-download-policy");
+        let dl = home.join("Downloads");
+        fs::create_dir_all(&dl).unwrap();
+        assert!(in_downloads(&dl.join("archive").join("renamed.EXE"), &home));
+        for other in [
+            "Documents",
+            "Desktop",
+            "Music",
+            "Pictures",
+            "Videos",
+            "Downloads-other",
+        ] {
+            assert!(!in_downloads(&home.join(other).join("setup.exe"), &home));
+        }
+        assert!(!in_downloads(&dl.join("..").join("setup.exe"), &home));
+        assert!(!in_downloads(&dl.join("budget.xlsx"), &home));
+        let active = rules();
+        let index = Index::new(&active);
+        let fake = dl.join("wps_office_inst.exe");
+        fs::write(&fake, fake_pe()).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&fake)
+            .unwrap()
+            .set_len(5598080)
+            .unwrap();
+        assert!(
+            download(&index, &fake, &home, |_, _, _| panic!(
+                "hash mismatch must skip trust checks"
+            ))
+            .unwrap()
+            .0
+            .is_none()
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires local WPS installers, read only"]
+    fn signed_wps_fixtures_are_scoped_to_trusted_profile_downloads() {
+        let Some(dir) = std::env::var_os("PUA_WPS_FIXTURE") else {
+            return;
+        };
+        let home = PathBuf::from(dir);
+        let active = rules();
+        let index = Index::new(&active);
+        let (hits, notes, _) = profile_downloads(&index, &home, 2).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(hits.len(), setups().len());
+        for hit in &hits {
+            let (path, hash) = hit.candidate().unwrap();
+            assert!(setups().iter().any(|r| r.sha256 == hash));
+            assert_eq!(hit.setup_home(), Some(home.as_path()));
+            assert!(!hit.is_editor());
+            assert!(installer(&index, path).unwrap().0.is_none());
+            assert!(download(&index, path, &home, |_, _, _| Ok(false)).is_err());
+            assert!(
+                download(&index, path, home.parent().unwrap(), |_, _, _| panic!())
+                    .unwrap()
+                    .0
+                    .is_none()
+            );
+        }
+    }
+
     fn display_rules(rows: serde_json::Value) -> Result<crate::library::Library, String> {
         crate::library::Library::parse(
             &serde_json::to_vec(&serde_json::json!({"schema":1,"entries":rows})).unwrap(),

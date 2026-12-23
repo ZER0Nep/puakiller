@@ -1,5 +1,5 @@
 //! Built-in workstation policy. No package commands or arguments come from
-//! the catalog. Only a separate, verified HKLM registration can uninstall.
+//! the catalog. Only verified registrations in the calling account’s scope can uninstall.
 //! Classic per-profile editors are handled independently in wps_profile.
 use crate::{authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi};
 use std::{
@@ -120,21 +120,31 @@ pub(crate) fn verify_signer(file: &File, path: &std::path::Path) -> io::Result<(
     Err(io::Error::other("Unexpected WPS Office signer"))
 }
 
-fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Machine,
+    Owner,
+}
+
+fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str, scope: Scope) -> io::Result<String> {
     let (suite, exe) = quiet_target(roots, release, quiet)
         .ok_or_else(|| io::Error::other("No matching supported WPS quiet uninstall entry"))?;
-    let mut id = u32::MAX;
-    unsafe { ProcessIdToSessionId(std::process::id(), &mut id) }.map_err(io::Error::other)?;
-    if id != 0 || !session::system()? {
-        return Err(io::Error::other(
-            "Machine EXE removal requires noninteractive SYSTEM",
-        ));
+    if scope == Scope::Owner {
+        session::require_standard_user()?;
+    } else {
+        let mut id = u32::MAX;
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut id) }.map_err(io::Error::other)?;
+        if id != 0 || !session::system()? {
+            return Err(io::Error::other(
+                "Machine EXE removal requires noninteractive SYSTEM",
+            ));
+        }
     }
     let utility = exe.parent().unwrap();
     let mut pins = Vec::new();
     for p in utility.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let f = hardening::pin_directory(p)?;
-        if p.starts_with(suite.parent().unwrap()) {
+        if scope == Scope::Machine && p.starts_with(suite.parent().unwrap()) {
             wps_access::require_admin_control(&f)?;
         }
         pins.push(f);
@@ -146,7 +156,9 @@ fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String
         .open(&exe)?;
     scan::check_path(&exe)?;
     scan::verify_location(&file, &exe)?;
-    wps_access::require_admin_control(&file)?;
+    if scope == Scope::Machine {
+        wps_access::require_admin_control(&file)?;
+    }
     verify_signer(&file, &exe)?;
     let mut child = Command::new(&exe)
         .arg("/S")
@@ -176,6 +188,12 @@ fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+    if scope == Scope::Owner {
+        confirm_version_gone(&suite.join(release))?;
+        return Ok(format!(
+            "Verified current-user WPS uninstall | version={release}"
+        ));
+    }
     let editor = suite.join(release).join(r"office6\wps.exe");
     if !matches!(fs::symlink_metadata(&editor), Err(e) if e.kind()==io::ErrorKind::NotFound) {
         return Err(io::Error::other("WPS editor removal unconfirmed"));
@@ -185,7 +203,16 @@ fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String
     ))
 }
 
-fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf]) -> io::Result<String> {
+fn confirm_version_gone(dir: &std::path::Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(io::Error::other(
+            "WPS version folder remains or cannot be checked, uninstall unconfirmed",
+        )),
+    }
+}
+
+fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf], scope: Scope) -> io::Result<String> {
     let key = reg.open_subkey_with_flags(subkey, KEY_READ)?;
     let name: String = key.get_value("DisplayName")?;
     let publisher: String = key.get_value("Publisher")?;
@@ -194,6 +221,11 @@ fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf]) -> io::Result<String> 
     }
     editors_closed()?;
     let detail = if key.get_value::<u32, _>("WindowsInstaller").ok() == Some(1) {
+        if scope == Scope::Owner {
+            return Err(io::Error::other(
+                "Per-user MSI requires Windows Installed apps",
+            ));
+        }
         wps_msi::remove(subkey, &name, &publisher)?
     } else {
         if !["Kingsoft Office", "WPS Office"]
@@ -206,7 +238,7 @@ fn attempt(reg: &RegKey, subkey: &str, roots: &[PathBuf]) -> io::Result<String> 
         let quiet: String = key
             .get_value("QuietUninstallString")
             .map_err(|_| io::Error::other("WPS has no registered silent uninstaller"))?;
-        run_quiet(roots, &release, &quiet)?
+        run_quiet(roots, &release, &quiet, scope)?
     };
     drop(key);
     match reg.open_subkey_with_flags(subkey, KEY_READ) {
@@ -219,16 +251,32 @@ pub(crate) fn uninstall(log: &mut Run, roots: &[PathBuf]) -> io::Result<()> {
     if !session::system()? {
         return Err(io::Error::other("WPS policy requires SYSTEM"));
     }
+    registered(log, roots, Scope::Machine)
+}
+
+pub(crate) fn uninstall_current(log: &mut Run, local: &std::path::Path) -> io::Result<()> {
+    session::require_standard_user()?;
+    if !session::fixed_disk(local) {
+        return Err(io::Error::other("WPS uninstall requires local AppData"));
+    }
+    registered(log, &[local.to_owned()], Scope::Owner)
+}
+
+fn registered(log: &mut Run, roots: &[PathBuf], scope: Scope) -> io::Result<()> {
+    let (hive, label) = match scope {
+        Scope::Machine => (HKEY_LOCAL_MACHINE, "HKLM"),
+        Scope::Owner => (HKEY_CURRENT_USER, "HKCU"),
+    };
+    let mut found = false;
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
-        let reg =
-            match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(KEY, KEY_READ | view) {
-                Ok(r) => r,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    log.uninstall_result(Err(e))?;
-                    continue;
-                }
-            };
+        let reg = match RegKey::predef(hive).open_subkey_with_flags(KEY, KEY_READ | view) {
+            Ok(r) => r,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                log.uninstall_result(Err(e))?;
+                continue;
+            }
+        };
         // Snapshot names before any MSI/uninstaller changes the registry.
         let subkeys = match reg.enum_keys().collect::<io::Result<Vec<_>>>() {
             Ok(keys) => keys,
@@ -248,8 +296,25 @@ pub(crate) fn uninstall(log: &mut Run, roots: &[PathBuf]) -> io::Result<()> {
                 continue;
             }
             drop(key);
-            log.pending(&format!("UNINSTALL CHECK | {name} | HKLM {bits}-bit"))?;
-            log.uninstall_result(attempt(&reg, &sub, roots))?;
+            found = true;
+            log.pending(&format!("UNINSTALL CHECK | {name} | {label} {bits}-bit"))?;
+            log.uninstall_result(attempt(&reg, &sub, roots, scope))?;
+        }
+    }
+    if !found && scope == Scope::Owner {
+        let suite = roots[0].join(r"Kingsoft\WPS Office");
+        if !matches!(fs::symlink_metadata(&suite),Err(e) if e.kind()==io::ErrorKind::NotFound) {
+            log.note("WPS | no current-user registration | checking for remaining installations")?;
+            let remains = fs::read_dir(suite).map_or(true, |mut entries| {
+                entries.any(|v| v.map_or(true, |e| e.file_name().to_str().is_some_and(version)))
+            });
+            if remains {
+                log.uninstall_result(Err(io::Error::other(
+                    "WPS files without a verified uninstall registration",
+                )))?;
+            }
+        } else {
+            log.note("WPS | no current-user installation found")?;
         }
     }
     Ok(())
@@ -259,6 +324,28 @@ pub(crate) fn uninstall(log: &mut Run, roots: &[PathBuf]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::path::Path;
+    #[test]
+    fn owner_uninstall_is_bound_to_the_current_local_directory() {
+        let roots = [PathBuf::from(r"C:\Users\Owner\AppData\Local")];
+        let quiet = r#""C:\Users\Owner\AppData\Local\Kingsoft\WPS Office\12.2.0.23196\utility\uninst.exe" /S"#;
+        let version = "12.2.0.23196";
+        assert!(quiet_target(&roots, version, quiet).is_some());
+        for cmd in [
+            quiet.replace("Owner", "Other"),
+            quiet.replace("23196", "23197"),
+            quiet.replace("WPS Office", "Kingsoft Antivirus"),
+            quiet.replace("uninst.exe", "wps.exe"),
+            quiet.replace(" /S", " /S extra"),
+        ] {
+            assert!(quiet_target(&roots, version, &cmd).is_none());
+        }
+        let folder = std::env::temp_dir().join(format!("wps-remains-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        assert!(confirm_version_gone(&folder).is_err());
+        fs::remove_dir(&folder).unwrap();
+        assert!(confirm_version_gone(&folder).is_ok());
+    }
+
     #[test]
     fn narrow_office_identity() {
         assert!(is_wps("WPS Office (12.2.0.13489)", "Kingsoft Corp."));

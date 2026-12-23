@@ -13,7 +13,7 @@ You clicked **Next** six times without reading. Read this bit, genius.
 
 **Cleanup starts on launch and permanently deletes confirmed PUA executables.** Name matches alone get logged.
 
-**Running as SYSTEM?** Both builds can uninstall verified machine-wide WPS Office. From v2.1.7 they also permanently delete verified classic WPS editor EXEs from user profiles, leaving the rest of each per-user install in place. They then [protect missing AppData folders](library/README.md#reinstall-protection-acls) across local profiles.
+**Running as SYSTEM?** Both builds can uninstall verified machine-wide WPS Office. From v2.1.7 they also permanently delete verified classic WPS editor EXEs from user profiles, leaving the rest of each per-user install in place. From v2.1.10 they also remove the two verified WPS installer builds under each profile’s Downloads folder. They then [protect missing AppData folders](library/README.md#reinstall-protection-acls) across local profiles.
 
 From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
 
@@ -21,3 +21,5 @@ From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Win
 - **`puakiller-o.exe`** v2.1.1+ checks signed rules each time you run it. If the check fails, it only reports detections. [Source](puakiller-o.rs)
 
 Update once to **v2.1.8** for [aliases, regex and exclusions](library/README.md#match-app-names). These rules only report matches.
+
+For the vendor uninstall of a classic per-user WPS install, run either EXE with `--uninstall-wps` as that user, without elevation. [Requirements](rust/README.md#current-user-wps-uninstall)

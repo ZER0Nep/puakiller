@@ -83,6 +83,10 @@ The [Kingsoft Antivirus entry](entries/kingsoft-antivirus.json) checks one exact
 
 WPS Office is separate. [Eight historical file reports](wps-evidence.md) document two EXEs and six DLLs. None of those hashes was added for removal.
 
+In v2.1.10, [wps-office.json](entries/wps-office.json) selects installers in `downloadInstallers` by SHA-256, byte count and Authenticode publisher. The two entries cover the WPS web setup 12.1.0.25878 and full setup 12.2.0.23196. SYSTEM permanently deletes matches only under each registered local profile’s Downloads folder, including subfolders. File names alone never qualify.
+
+To propose a new build, include its official download URL and evidence for all three fields in the PR. A maintainer must separately approve the exact record in [wps-approved.json](../rust/build/wps-approved.json) and update the schema limit if needed. These records ship in new EXEs and stay outside the v5 feed. JSON cannot supply a command.
+
 ## Reinstall protection (ACLs)
 
 1. Open a product with verified EXE hashes in [entries](entries/). Use [OneBrowser](entries/one-browser.json) as a template. Add `harden` alongside `folders` and `hashes` in the same JSON object.

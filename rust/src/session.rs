@@ -82,6 +82,45 @@ pub fn system() -> io::Result<bool> {
     Ok(unsafe { IsWellKnownSid(user.User.Sid, WinLocalSystemSid) }.as_bool())
 }
 
+// Never run code from a profile with an elevated token or from a service.
+pub(crate) fn require_standard_user() -> io::Result<()> {
+    let mut id = 0;
+    unsafe {
+        windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id)
+    }
+    .map_err(io::Error::other)?;
+    if id == 0 || system()? {
+        return Err(io::Error::other(
+            "Run --uninstall-wps in the profile owner's desktop session",
+        ));
+    }
+    let mut handle = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) }
+        .map_err(io::Error::other)?;
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut used = 0;
+    let size = size_of::<TOKEN_ELEVATION>() as u32;
+    let result = unsafe {
+        GetTokenInformation(
+            handle,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size,
+            &mut used,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result.map_err(io::Error::other)?;
+    if used != size || elevation.TokenIsElevated != 0 {
+        return Err(io::Error::other(
+            "Per-user WPS uninstall requires a non-elevated user",
+        ));
+    }
+    Ok(())
+}
+
 pub fn expand(value: &str) -> io::Result<PathBuf> {
     if value.contains('\0') {
         return Err(io::Error::other("Invalid profile path"));
