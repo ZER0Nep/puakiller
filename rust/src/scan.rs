@@ -126,7 +126,11 @@ impl<'a> Index<'a> {
         self.reviewed.iter().any(|base| {
             base.id == rule.id
                 && base.label == rule.label
-                && ((base.remove_if.is_none() && rule.remove_if.is_none()) || base == rule)
+                && ((base.remove_if.is_none()
+                    && rule.remove_if.is_none()
+                    && base.cleanup.is_none()
+                    && rule.cleanup.is_none())
+                    || base == rule)
                 && folder.is_none_or(|dir| base.folders.iter().any(|d| d.eq_ignore_ascii_case(dir)))
                 && base.hashes.iter().any(|h| h == hash)
                 && filename_matches(base, path)
@@ -139,6 +143,16 @@ impl<'a> Index<'a> {
             .iter()
             .filter(|r| !r.harden.is_empty() && !r.hashes.is_empty() && self.reviewed.contains(r))
             .flat_map(|r| r.harden.iter().map(|p| (r.id.as_str(), p.as_str())))
+    }
+    #[cfg(windows)]
+    pub(crate) fn policies(&self) -> impl Iterator<Item = &'a Rule> + '_ {
+        self.active
+            .iter()
+            .filter(|r| r.cleanup.is_some() && self.reviewed.contains(r))
+    }
+    #[cfg(windows)]
+    pub(crate) fn policy(&self, id: &str) -> Option<&'a Rule> {
+        self.policies().find(|r| r.id == id)
     }
     pub(crate) fn wps_inventory(&self) -> bool {
         self.active
@@ -363,7 +377,7 @@ enum Evidence {
     Installer(String),
     #[cfg(windows)]
     WpsEditor(String),
-    WpsSetup(String, PathBuf),
+    ProfileSetup(String, PathBuf),
 }
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -384,12 +398,19 @@ impl Hit {
         }
     }
     #[cfg(windows)]
+    pub(crate) fn is_leftover(&self) -> bool {
+        matches!(
+            self.evidence,
+            Evidence::Leftover(_) | Evidence::WpsEditor(_)
+        )
+    }
+    #[cfg(windows)]
     pub(crate) fn is_editor(&self) -> bool {
         matches!(self.evidence, Evidence::WpsEditor(_))
     }
     #[cfg(windows)]
     pub(crate) fn setup_home(&self) -> Option<&Path> {
-        if let Evidence::WpsSetup(_, home) = &self.evidence {
+        if let Evidence::ProfileSetup(_, home) = &self.evidence {
             Some(home)
         } else {
             None
@@ -432,8 +453,8 @@ impl Hit {
             Evidence::ConditionMismatch => "SHA-256 matched but removeIf condition failed",
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
-            Evidence::WpsSetup(..) => {
-                "WPS Downloads installer | SHA-256, size and Authenticode verified"
+            Evidence::ProfileSetup(..) => {
+                "Profile installer | SHA-256, size and Authenticode verified"
             }
             Evidence::Installer(_) => "Installer executable matched SHA-256",
             #[cfg(windows)]
@@ -445,7 +466,7 @@ impl Hit {
         match &self.evidence {
             #[cfg(windows)]
             Evidence::WpsEditor(hash) => Some((&self.path, hash)),
-            Evidence::WpsSetup(hash, home) if in_downloads(&self.path, home) => {
+            Evidence::ProfileSetup(hash, home) if in_setup_area(&self.path, home) => {
                 Some((&self.path, hash))
             }
             Evidence::Leftover(hash) | Evidence::Installer(hash) => Some((&self.path, hash)),
@@ -496,7 +517,12 @@ fn inspect(index: &Index<'_>, job: &Job<'_>, wps_home: Option<&Path>) -> Inspect
             bytes = count;
             if index.hashes.contains_key(&hash) {
                 let hex = hex_digest(hash);
-                if rule.hashes.contains(&hex) {
+                if rule.hashes.contains(&hex)
+                    && !rule
+                        .cleanup
+                        .as_ref()
+                        .is_some_and(|c| c.installers.iter().any(|i| i.sha256 == hex))
+                {
                     evidence = if !eligible(rule, crate::library::FileScope::AppData, count) {
                         Evidence::ConditionMismatch
                     } else if index.approved(rule, path, &hex, Some(folder)) {
@@ -773,6 +799,30 @@ pub(crate) fn in_downloads(path: &Path, home: &Path) -> bool {
         .is_ok_and(|rel| exe(rel) && rel.components().all(|c| matches!(c, Component::Normal(_))))
 }
 
+pub(crate) fn in_setup_area(path: &Path, home: &Path) -> bool {
+    in_downloads(path, home)
+        || path
+            .strip_prefix(home.join("AppData").join("Local").join("Temp"))
+            .is_ok_and(|rel| {
+                exe(rel) && rel.components().all(|c| matches!(c, Component::Normal(_)))
+            })
+}
+
+#[cfg(windows)]
+pub(crate) fn office_policy() -> Option<&'static crate::library::Cleanup> {
+    static POLICY: std::sync::OnceLock<Option<crate::library::Cleanup>> =
+        std::sync::OnceLock::new();
+    POLICY
+        .get_or_init(|| {
+            serde_json::from_slice(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/office-policy.json"
+            )))
+            .expect("validated WPS policy")
+        })
+        .as_ref()
+}
+
 fn download(
     index: &Index<'_>,
     path: &Path,
@@ -785,7 +835,7 @@ fn download(
         .iter()
         .find(|r| r.bytes == bytes && parse_hash(r.sha256) == digest)
     {
-        if !in_downloads(path, home) || !index.wps_inventory() {
+        if !in_setup_area(path, home) || !index.wps_inventory() {
             return Ok((None, bytes));
         }
         f.rewind()?;
@@ -797,10 +847,53 @@ fn download(
                 product_id: "wps-office".into(),
                 label: "WPS Office (Kingsoft)".into(),
                 path: path.to_owned(),
-                evidence: Evidence::WpsSetup(rule.sha256.into(), home.to_owned()),
+                evidence: Evidence::ProfileSetup(rule.sha256.into(), home.to_owned()),
             }),
             bytes,
         ));
+    }
+    let downloads = in_downloads(path, home);
+    if let Some(ids) = index.hashes.get(&digest) {
+        let hash = hex_digest(digest);
+        for id in ids {
+            let rule = &index.active[*id];
+            let Some(c) = &rule.cleanup else { continue };
+            let Some(entry) = c
+                .installers
+                .iter()
+                .find(|s| s.bytes == bytes && s.sha256 == hash)
+            else {
+                continue;
+            };
+            if !in_setup_area(path, home)
+                || !(if downloads {
+                    c.scan_downloads
+                } else {
+                    c.scan_temp
+                })
+                || !c.remove_verified_installers
+                || !eligible(rule, crate::library::FileScope::Installer, bytes)
+                || !index.approved(rule, path, &hash, None)
+            {
+                continue;
+            }
+            f.rewind()?;
+            if !verify(&f, path, &entry.publisher)? {
+                return Err(io::Error::other("Installer publisher mismatch"));
+            }
+            return Ok((
+                Some(Hit {
+                    product_id: rule.id.clone(),
+                    label: rule.label.clone(),
+                    path: path.to_owned(),
+                    evidence: Evidence::ProfileSetup(hash, home.to_owned()),
+                }),
+                bytes,
+            ));
+        }
+    }
+    if !downloads {
+        return Ok((None, bytes));
     }
     if let Some(hit) = installer_hash(index, path, digest, bytes) {
         return Ok((Some(hit), bytes));
@@ -829,7 +922,8 @@ fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash, bytes: u64) -> O
         if !filename_matches(rule, path) {
             continue;
         }
-        let matches = eligible(rule, crate::library::FileScope::Installer, bytes);
+        let matches =
+            rule.cleanup.is_none() && eligible(rule, crate::library::FileScope::Installer, bytes);
         if matches && index.approved(rule, path, &hash, None) {
             let hit = Hit {
                 product_id: rule.id.clone(),
@@ -924,6 +1018,17 @@ pub(crate) fn profile_downloads(
     walk_installers(index, &home.join("Downloads"), workers, true, Some(home))
 }
 
+#[cfg(windows)]
+pub(crate) fn profile_temp(index: &Index<'_>, home: &Path, workers: usize) -> io::Result<Results> {
+    walk_installers(
+        index,
+        &home.join(r"AppData\Local\Temp"),
+        workers,
+        true,
+        Some(home),
+    )
+}
+
 fn walk_installers(
     index: &Index<'_>,
     root: &Path,
@@ -932,14 +1037,38 @@ fn walk_installers(
     wps_home: Option<&Path>,
 ) -> io::Result<Results> {
     check_path(root)?;
+    let temp = wps_home.is_some_and(|h| root == h.join("AppData").join("Local").join("Temp"));
+    let mut sizes = HashSet::new();
+    if temp {
+        if index.wps_inventory() {
+            sizes.extend(setups().iter().map(|s| s.bytes));
+        }
+        for r in &index.reviewed {
+            if let Some(c) = &r.cleanup
+                && c.scan_temp
+                && index.active.contains(r)
+            {
+                sizes.extend(c.installers.iter().map(|s| s.bytes));
+            }
+        }
+        if sizes.is_empty() {
+            return Ok((vec![], vec![], Stats::default()));
+        }
+    }
     let first = fs::read_dir(root)?;
     Ok(discover(index, workers, wps_home, |submit| {
         let mut notes = Vec::new();
         let mut pending = Vec::new();
         let mut dir = root.to_owned();
         let mut entries = first;
+        let mut visited = 0usize;
         loop {
             for entry in entries {
+                visited += 1;
+                if temp && visited > 50000 {
+                    notes.push(skip(root, "temporary file scan limit reached"));
+                    return notes;
+                }
                 let entry = match entry {
                     Ok(v) => v,
                     Err(e) => {
@@ -968,8 +1097,14 @@ fn walk_installers(
                         notes.push(skip(&path, reason));
                     }
                 } else if recursive && m.is_dir() {
-                    pending.push(path);
-                } else if m.is_file() && exe(&path) {
+                    if !temp
+                        || path
+                            .strip_prefix(root)
+                            .is_ok_and(|p| p.components().count() <= 4)
+                    {
+                        pending.push(path);
+                    }
+                } else if m.is_file() && exe(&path) && (!temp || sizes.contains(&m.len())) {
                     submit(Job { path, app: None });
                 }
             }
@@ -990,6 +1125,72 @@ fn walk_installers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reviewed_json_temp_cleanup_needs_exact_approval_scope_and_publisher() {
+        let home = fixture("policy-temp");
+        let dir = home
+            .join("AppData")
+            .join("Local")
+            .join("Temp")
+            .join("stage");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("viewer.exe");
+        fs::write(&path, fake_pe()).unwrap();
+        let bytes = fs::metadata(&path).unwrap().len();
+        let hash = file_digest(File::open(&path).unwrap()).unwrap();
+        let mut raw = serde_json::json!({"id":"example-viewer","label":"Example Viewer","names":["Example Viewer"],"hashes":[hash],
+            "cleanup":{"scanTemp":true,"scanDownloads":false,"removeVerifiedInstallers":true,
+                "removeEmptyDirectories":false,"removeOrphanedShortcuts":false,"verifyUninstall":true,
+                "retryCount":4,"installers":[{"sha256":hash,"bytes":bytes,"publisher":"Example Publisher"}]},
+            "source":"https://example.org/viewer"});
+        let rule: Rule = serde_json::from_str(&raw.to_string()).unwrap();
+        rule.validate().unwrap();
+        let rows = [rule.clone()];
+        let reviewed = Index::fixture(&rows);
+        let hit = download(&reviewed, &path, &home, |_, _, p| {
+            Ok(p == "Example Publisher")
+        })
+        .unwrap()
+        .0
+        .unwrap();
+        assert_eq!(hit.candidate(), Some((path.as_path(), hash.as_str())));
+        assert!(download(&reviewed, &path, &home, |_, _, _| Ok(false)).is_err());
+        assert!(
+            installer(&reviewed, &path)
+                .unwrap()
+                .0
+                .unwrap()
+                .candidate()
+                .is_none()
+        );
+        let unapproved = Index::build(&rows, vec![]);
+        assert!(
+            download(&unapproved, &path, &home, |_, _, _| panic!())
+                .unwrap()
+                .0
+                .is_none()
+        );
+        raw["cleanup"]["retryCount"] = serde_json::json!(3);
+        let amended = [serde_json::from_value(raw.clone()).unwrap()];
+        let changed = Index::build(&amended, rows.to_vec());
+        assert!(
+            download(&changed, &path, &home, |_, _, _| panic!())
+                .unwrap()
+                .0
+                .is_none()
+        );
+        raw["cleanup"]["retryCount"] = serde_json::json!(5);
+        assert!(
+            serde_json::from_value::<Rule>(raw.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        raw["cleanup"]["command"] = serde_json::json!("unsupported");
+        assert!(serde_json::from_value::<Rule>(raw).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn wps_setup_requires_literal_downloads_and_exact_bytes() {
         let home = fixture("wps-download-policy");
@@ -1042,6 +1243,10 @@ mod tests {
         let (hits, notes, _) = profile_downloads(&index, &home, 2).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(hits.len(), setups().len());
+        let (temp, issues, stats) = profile_temp(&index, &home, 2).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!((temp.len(), stats.files), (1, 1));
+        assert!(temp[0].candidate().is_some());
         for hit in &hits {
             let (path, hash) = hit.candidate().unwrap();
             assert!(setups().iter().any(|r| r.sha256 == hash));

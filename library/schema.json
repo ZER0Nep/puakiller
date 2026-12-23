@@ -14,6 +14,41 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
     },
+    "cleanup": {
+      "description": "Reviewed file cleanup for registered profiles. The Rust validator also checks the links between hashes, markers and product scope.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scanTemp", "scanDownloads", "removeVerifiedInstallers", "removeEmptyDirectories", "removeOrphanedShortcuts", "verifyUninstall", "retryCount"],
+      "properties": {
+        "scanTemp": { "type": "boolean" },
+        "scanDownloads": { "type": "boolean" },
+        "removeVerifiedInstallers": { "type": "boolean" },
+        "removeEmptyDirectories": { "type": "boolean" },
+        "removeOrphanedShortcuts": { "type": "boolean" },
+        "verifyUninstall": { "type": "boolean" },
+        "retryCount": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Total removal attempts, including the first." },
+        "installers": {
+          "type": "array", "maxItems": 32, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["sha256","bytes","publisher"],
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "bytes": { "type": "integer", "minimum": 68, "maximum": 2147483648 },
+              "publisher": { "type": "string", "minLength": 3, "maxLength": 128 }
+            }
+          }
+        },
+        "machineMsi": {
+          "type": "object", "additionalProperties": false, "required": ["productCode","publisher","filename","sha256"],
+          "properties": {
+            "productCode": { "type": "string", "pattern": "^\\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\\}$" },
+            "publisher": { "$ref": "#/$defs/literal" },
+            "filename": { "$ref": "#/$defs/literal", "pattern": "\\.[Ee][Xx][Ee]$" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        }
+      }
+    },
     "downloadInstallers": {
       "description": "Approved WPS Office installer builds. SYSTEM only, under each registered profile's Downloads folder.",
       "type": "array", "uniqueItems": true, "maxItems": 2,
@@ -192,6 +227,23 @@
     "hashFilename": { "$ref": "#/$defs/hasHashes" }
   },
   "allOf": [
+    {
+      "if": { "required": ["cleanup"], "properties": { "id": { "not": { "const": "wps-office" } } } },
+      "then": {
+        "$ref": "#/$defs/hasHashes",
+        "properties": {
+          "aliases": false, "regex": false, "exclude": false, "authenticode": false, "detect": false,
+          "cleanup": {
+            "if": { "properties": { "removeVerifiedInstallers": { "const": true } } },
+            "then": {
+              "required": ["installers"], "properties": { "installers": { "minItems": 1 } },
+              "anyOf": [ { "properties": { "scanTemp": { "const": true } } }, { "properties": { "scanDownloads": { "const": true } } } ]
+            },
+            "else": { "properties": { "scanTemp": { "const": false }, "scanDownloads": { "const": false }, "installers": { "maxItems": 0 } } }
+          }
+        }
+      }
+    },
     { "if": { "required": ["downloadInstallers"] }, "then": { "properties": { "id": { "const": "wps-office" } } } },
     {
       "if": { "required": ["harden"], "properties": { "id": { "not": { "const": "wps-office" } }, "harden": { "minItems": 1 } } },
@@ -216,9 +268,10 @@
             }
           },
           {
-            "required": ["names", "harden"],
+            "required": ["names", "harden", "cleanup"],
             "properties": {
               "id": { "const": "wps-office" },
+              "cleanup": { "const": { "scanTemp": true, "scanDownloads": true, "removeVerifiedInstallers": true, "removeEmptyDirectories": true, "removeOrphanedShortcuts": true, "verifyUninstall": true, "retryCount": 4 } },
               "label": { "const": "WPS Office (Kingsoft)" },
               "names": { "const": ["WPS Office", "Kingsoft Office"] },
               "authenticode": false, "hashFilename": false,

@@ -31,6 +31,7 @@ fn registrations(
     index: &Index<'_>,
     report: &mut Report,
     handled_by_uninstaller: bool,
+    custom_wps: bool,
 ) {
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
@@ -64,6 +65,15 @@ fn registrations(
                 continue;
             };
             let office = crate::wps::office_name(&name);
+            if office
+                && custom_wps
+                && let Some(home) = report.home.clone()
+                && let Ok(publisher) = key.get_value::<String, _>("Publisher")
+                && crate::wps::is_wps(&name, &publisher)
+                && let Ok(location) = key.get_value::<String, _>("InstallLocation")
+            {
+                crate::wps_profile::custom(&home, &location, report);
+            }
             if office && handled_by_uninstaller {
                 // The vendor uninstall path logs its own results.
                 continue;
@@ -210,13 +220,21 @@ type ProfileEntry = io::Result<(String, PathBuf)>;
 fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool) -> Report {
     let mut report = Report {
         scope: home.display().to_string(),
+        home: Some(home.to_owned()),
         ..Default::default()
     };
     // Only consult hives already loaded by Windows. Files are scanned
     // independently, including for users currently signed out.
     match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ | KEY_WOW64_64KEY) {
         Ok(hive) => {
-            registrations(&hive, &format!(r"HKU\{sid}"), index, &mut report, false);
+            registrations(
+                &hive,
+                &format!(r"HKU\{sid}"),
+                index,
+                &mut report,
+                false,
+                wps,
+            );
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             report
@@ -231,6 +249,27 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
         crate::wps_profile::inspect(home, &mut report);
     }
     let local = home.join("AppData").join("Local");
+    let reviewed = index.policies().next().is_some();
+    if wps || reviewed {
+        match scan::profile_temp(index, home, workers) {
+            Ok(result) => append_scan(&mut report, result),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => skip(&mut report, local.join("Temp").display(), e),
+        }
+    }
+    if reviewed {
+        let extra = [home.join("Apps"), home.join(r"AppData\LocalLow")];
+        let dirs: Vec<_> = extra
+            .into_iter()
+            .filter(|d| scan::check_path(d).is_ok())
+            .collect();
+        let scoped: Vec<_> = index.policies().cloned().collect();
+        let filtered = Index::build(&scoped, scoped.clone());
+        append_scan(
+            &mut report,
+            scan::folders_with_stats(&filtered, &dirs, workers),
+        );
+    }
     let roots = [
         local.join("Programs"),
         local,
@@ -239,7 +278,7 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool)
     scan_locations(
         index,
         &roots,
-        InstallerRoots::RegisteredProfile(home, wps),
+        InstallerRoots::RegisteredProfile(home, wps || reviewed),
         &mut report,
         workers,
     );
@@ -308,7 +347,10 @@ fn all_profiles(
         let reports = crate::work::map(batch, workers, |(sid, home)| {
             profile(index, sid, home, per_profile, wps)
         });
-        log.process(&reports, workers)?;
+        log.profiles(&reports, workers, index)?;
+        for (sid, home) in batch {
+            crate::post::verify_profile(&mut log, index, sid, home, wps)?;
+        }
     }
     let scanned = homes.len();
     if scanned == 0 && unavailable == 0 {
@@ -439,6 +481,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &index,
         &mut report,
         wps,
+        false,
     );
     if let Some(profiles) = profiles {
         crate::alerts::report(&mut log, &catalog.detections)?;
@@ -446,6 +489,12 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         log.process(&[report], workers)?;
         if wps {
             crate::wps::uninstall(&mut log, &machine_roots)?;
+        }
+        if trusted {
+            crate::wps_msi::reviewed(&mut log, &index, &machine_roots)?;
+        }
+        if wps || index.policies().next().is_some() {
+            crate::post::verify_machine(&mut log, &index)?;
         }
         return all_profiles(log, &index, profiles, wps);
     }
@@ -461,6 +510,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &index,
         &mut report,
         owner,
+        false,
     );
     let mut roots = vec![base.join("Programs"), base];
     if let Some(roaming) = known(&FOLDERID_RoamingAppData) {

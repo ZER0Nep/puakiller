@@ -1,6 +1,6 @@
 [package]
 name = "pua-killer"
-version = "2.1.11"
+version = "2.1.13"
 edition = "2024"
 publish = false
 

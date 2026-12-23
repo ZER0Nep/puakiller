@@ -61,12 +61,65 @@ fn skipped(report: &mut Report, path: &Path, error: impl std::fmt::Display) {
     ));
 }
 
+const SUITES: [&str; 5] = [
+    SUITE,
+    r"AppData\Local\Programs\Kingsoft\WPS Office",
+    r"AppData\Local\Programs\WPS Office",
+    r"Apps\Kingsoft\WPS Office",
+    r"Apps\WPS Office",
+];
+pub(crate) fn allowed_suite(home: &Path, suite: &Path) -> bool {
+    SUITES.iter().any(|d| suite == home.join(d)) || registered_suite(home, suite)
+}
+
+// Registered custom layouts are bounded to one vendor folder inside a local
+// applications directory. The registry alone is never evidence for deletion.
+fn registered_suite(home: &Path, suite: &Path) -> bool {
+    [home.join("Apps"),home.join(r"AppData\Local\Programs")].iter().any(|base|{
+        let Ok(rel)=suite.strip_prefix(base) else{return false};
+        let parts:Vec<_>=rel.components().collect();
+        matches!(parts.as_slice(),[std::path::Component::Normal(vendor),std::path::Component::Normal(product)]
+            if product.eq_ignore_ascii_case("WPS Office") && vendor.to_str().is_some_and(|s| (2..=64).contains(&s.len())
+                && s.trim()==s && s.bytes().all(|b|b.is_ascii_alphanumeric()||b" -_".contains(&b))))
+    })
+}
+
+pub(crate) fn custom(home: &Path, location: &str, report: &mut Report) {
+    let suite = PathBuf::from(location);
+    if SUITES.iter().any(|d| suite == home.join(d)) {
+        return;
+    }
+    if !registered_suite(home, &suite) {
+        report.notes.push(format!(
+            "REVIEW ONLY | WPS custom installation outside supported application folders | {}",
+            suite.display()
+        ));
+        return;
+    }
+    if let Err(e) = discover_suite(suite.clone(), report, verify) {
+        skipped(report, &suite, e)
+    }
+}
+
 fn discover(
     home: &Path,
     report: &mut Report,
     check: fn(&File, &Path, &str) -> io::Result<()>,
 ) -> io::Result<()> {
-    let suite = home.join(SUITE);
+    for rel in SUITES {
+        let suite = home.join(rel);
+        if let Err(e) = discover_suite(suite.clone(), report, check) {
+            skipped(report, &suite, e)
+        }
+    }
+    Ok(())
+}
+
+fn discover_suite(
+    suite: PathBuf,
+    report: &mut Report,
+    check: fn(&File, &Path, &str) -> io::Result<()>,
+) -> io::Result<()> {
     // Acquire the directory chain from the drive root down before reading
     // any child. Missing optional WPS directories are normal.
     let mut pins = Vec::new();
@@ -187,6 +240,20 @@ mod tests {
             assert_eq!(r.skipped, 4);
             assert!(r.notes.iter().all(|l| l.contains("Authenticode")));
             fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    #[test]
+    fn custom_wps_locations_stay_inside_the_registered_profile() {
+        let h = Path::new(r"C:\Users\Owner");
+        assert!(registered_suite(h, &h.join(r"Apps\Vendor\WPS Office")));
+        for p in [
+            r"Documents\WPS Office",
+            r"Apps\..\WPS Office",
+            r"Apps\Vendor\Kingsoft Antivirus",
+            r"C:\Users\Other\Apps\Vendor\WPS Office",
+        ] {
+            assert!(!registered_suite(h, &h.join(p)));
         }
     }
 

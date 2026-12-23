@@ -33,6 +33,59 @@ For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) wit
 
 Put one JSON file per rule in [entries](entries/). The engine accepts data only. It rejects scripts and unknown fields.
 
+### Reviewed cleanup in v2.1.13
+
+Use one file in [entries](entries/). This **fictional** example shows every option. Replace the sample identities with verified evidence and omit `machineMsi` for non-MSI products. Put the setup and installed EXE hashes in `hashes`, once each.
+
+```json
+{
+  "id": "example-viewer",
+  "label": "Example Viewer",
+  "names": [
+    "Example Viewer"
+  ],
+  "folders": [
+    "Example Viewer"
+  ],
+  "markers": [
+    "Viewer.exe"
+  ],
+  "hashes": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "cleanup": {
+    "scanTemp": true,
+    "scanDownloads": true,
+    "removeVerifiedInstallers": true,
+    "removeEmptyDirectories": true,
+    "removeOrphanedShortcuts": true,
+    "verifyUninstall": true,
+    "retryCount": 4,
+    "installers": [
+      {
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bytes": 2097152,
+        "publisher": "Example Corp"
+      }
+    ],
+    "machineMsi": {
+      "productCode": "{11111111-2222-3333-4444-555555555555}",
+      "publisher": "Example Corp",
+      "filename": "Viewer.exe",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "source": "https://example.org/viewer"
+}
+```
+
+- **Installers** — Each entry in `cleanup.installers` needs the exact SHA-256, byte count and Authenticode signer common name. SYSTEM checks only the selected profile Downloads and Local Temp trees. Temp is limited to four subdirectories and 50,000 entries per profile. To turn this off, set both scan flags and `removeVerifiedInstallers` to false and omit `installers`.
+- **Application files** — List exact product folders relative to Local, Local/Programs or Roaming. SYSTEM also checks LocalLow and Apps for reviewed cleanup rules. The scanner checks each folder and its explicit EXE markers. A setup hash cannot authorize AppData deletion.
+- **Leftovers** — After verified file removal, SYSTEM can remove an empty product directory matching the product ID and orphaned Start Menu links targeting that exact file. No recursive folder deletion. `retryCount` is the maximum total attempts on a sharing or lock error, from 1 to 4.
+- **Uninstall** — `verifyUninstall` checks for remaining registrations. Optional `machineMsi` requires one exact name, one matching Program Files folder, a machine MSI product code and a signed EXE marker. The registry publisher and signer must match. Never include a command. Omit `removeIf` for MSI rules.
+- **Review** — The owner must approve the exact final file. New or changed rules awaiting approval cannot trigger cleanup. The online EXE needs v2.1.13 once for v6 rules. Older feeds omit the entire rule. The offline EXE needs the latest release.
+
 ### Match app names
 
 Start with exact names. Add `aliases` for alternative spellings and one optional `regex` for version numbers or separators. Copy this fictional example to `entries/example-cleaner.json` and replace the details, including the source.
@@ -93,7 +146,7 @@ The [Kingsoft Antivirus entry](entries/kingsoft-antivirus.json) checks one exact
 
 WPS Office is separate. [Eight historical file reports](wps-evidence.md) document two EXEs and six DLLs. None of those hashes was added for removal.
 
-In v2.1.10, [wps-office.json](entries/wps-office.json) selects installers in `downloadInstallers` by SHA-256, byte count and Authenticode publisher. The two entries cover the WPS web setup 12.1.0.25878 and full setup 12.2.0.23196. SYSTEM permanently deletes matches only under each registered local profile’s Downloads folder, including subfolders. File names alone never qualify.
+In v2.1.10, [wps-office.json](entries/wps-office.json) selects installers in `downloadInstallers` by SHA-256, byte count and Authenticode publisher. The two entries cover the WPS web setup 12.1.0.25878 and full setup 12.2.0.23196. From v2.1.13 SYSTEM checks Downloads and Local Temp in every registered profile. File names alone never qualify.
 
 To propose a new build, include its official download URL and evidence for all three fields in the PR. A maintainer must separately approve the exact record in [wps-approved.json](../rust/build/wps-approved.json) and update the schema limit if needed. These records ship in new EXEs and stay outside the v5 feed. JSON cannot supply a command.
 
@@ -117,6 +170,6 @@ SYSTEM creates **missing folders only** across registered local profiles. Check 
 <details>
 <summary>How the offline release is built</summary>
 
-For official releases starting with v2.1.12, the publisher verifies its signed v5 snapshot against the tested catalog. It selects the complete entries whose IDs are in `approved`, in catalog order. It writes that subset to `rust/approved.json` in a temporary build directory only, rebuilds and retests when it differs, then checks the exact approval bytes in the offline EXE before publishing. The repository copy remains a historical baseline for local builds. The signed snapshot is [signed-v5.json](signed-v5.json) in each release tag.
+For official releases starting with v2.1.12, the publisher verifies its signed snapshot against the tested catalog. It selects the complete entries whose IDs are in `approved`, in catalog order. It writes that subset to `rust/approved.json` in a temporary build directory only, rebuilds and retests when it differs, then checks the exact approval bytes in the offline EXE before publishing. The repository copy remains a historical baseline for local builds. See [signed-v6.json](signed-v6.json) from v2.1.13 and signed-v5.json in the v2.1.12 tag.
 
 </details>

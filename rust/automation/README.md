@@ -8,7 +8,11 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 2. Upload `puakiller-l.exe`, `puakiller-o.exe` and `SHA256SUMS.txt` to a draft.
 3. Verify all three digests and publish to [Releases](https://github.com/TOTH-INC/puakiller/releases). [pua.nep.red](https://pua.nep.red/) picks up the pair.
 
-**Online approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
+**Approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
+
+From v2.1.13, the builder signs [v6](../../library/signed-v6.json) and omits entries containing `cleanup` from all older feeds. The pinned WPS policy remains in both EXEs. The offline approval check is now included in the repository publisher. Do not apply the v2.1.12 server patch on top.
+
+Before publishing, the builder verifies the local signing ledger, exact source tree, catalog and validity window. It projects the approved entries into the temporary build’s `rust/approved.json`. If those bytes change, it rebuilds and retests the pair and verifies the offline EXE contains the exact subset. The repository copy remains a baseline for local builds. An empty approval set stops publication.
 
 The builder signs all feeds at the same sequence and publishes them in one commit. v2.1.8 uses `library/signed-v4.json`. Update the publisher and verify that feed before distributing the new online EXE. Older feeds omit alert rules and the entire entry and approval for any rule using `removeIf`. This prevents older clients from ignoring a required condition.
 

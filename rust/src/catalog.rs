@@ -20,7 +20,12 @@ pub fn approvals() -> Vec<crate::library::Rule> {
         else {
             return false;
         };
-        if a != b && (a.remove_if.is_some() || b.remove_if.is_some()) {
+        if a != b
+            && (a.remove_if.is_some()
+                || b.remove_if.is_some()
+                || a.cleanup.is_some()
+                || b.cleanup.is_some())
+        {
             return false;
         }
         if a != b {
@@ -125,7 +130,7 @@ mod signed {
             return Err("invalid payload");
         }
         let p: Payload<'_> = serde_json::from_slice(body).map_err(|_| "invalid payload")?;
-        if p.format != "puakiller-library-v5" || p.sequence == 0 {
+        if p.format != "puakiller-library-v6" || p.sequence == 0 {
             return Err("invalid format or sequence");
         }
         if p.issued > now.saturating_add(CLOCK_SKEW)
@@ -276,7 +281,7 @@ mod signed_tests {
     }
     fn payload(catalog: &Value) -> Value {
         json!({
-            "format":"puakiller-library-v5","sequence":42,
+            "format":"puakiller-library-v6","sequence":42,
             "issued":NOW-300,"expires":NOW+600,
             "catalog":catalog,"approved":[]
         })
@@ -621,7 +626,7 @@ mod signed_tests {
     #[test]
     #[ignore = "verify a supplied production signed snapshot without scanning"]
     fn production_snapshot_without_scanning() {
-        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v5.json");
+        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to signed-v6.json");
         let raw = std::fs::read(path).unwrap();
         let (_, _, msg) = online(Some(raw), |sequence, digest| {
             sequence > 0 && digest.len() == 64

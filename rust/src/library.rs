@@ -116,6 +116,61 @@ impl Detection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Cleanup {
+    pub scan_temp: bool,
+    pub scan_downloads: bool,
+    pub remove_verified_installers: bool,
+    pub remove_empty_directories: bool,
+    pub remove_orphaned_shortcuts: bool,
+    pub verify_uninstall: bool,
+    pub retry_count: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installers: Vec<Installer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_msi: Option<MachineMsi>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Installer {
+    pub sha256: String,
+    pub bytes: u64,
+    pub publisher: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MachineMsi {
+    pub product_code: String,
+    pub publisher: String,
+    pub filename: String,
+    pub sha256: String,
+}
+
+pub(crate) fn product_code(code: &str) -> bool {
+    code.len() == 38
+        && code != "{00000000-0000-0000-0000-000000000000}"
+        && code.bytes().enumerate().all(|(i, b)| match i {
+            0 => b == b'{',
+            37 => b == b'}',
+            9 | 14 | 19 | 24 => b == b'-',
+            _ => matches!(b,b'0'..=b'9'|b'A'..=b'F'),
+        })
+}
+
+fn cleanup<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Cleanup>, D::Error> {
+    use serde::de::Error;
+    let raw = <Box<serde_json::value::RawValue>>::deserialize(d)?;
+    if !raw.get().starts_with('{') {
+        return Err(D::Error::custom("expected cleanup object"));
+    }
+    serde_json::from_str(raw.get())
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
     pub label: String,
@@ -165,6 +220,12 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub remove_if: Option<RemoveIf>,
+    #[serde(
+        default,
+        deserialize_with = "cleanup",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cleanup: Option<Cleanup>,
     pub source: String,
 }
 
@@ -366,6 +427,65 @@ impl Rule {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !evidence(&self.source) {
             return Err("an HTTPS evidence URL is required");
+        }
+        if let Some(c) = &self.cleanup {
+            if let Some(m) = &c.machine_msi
+                && (!c.verify_uninstall
+                    || self.names.len() != 1
+                    || self.folders.len() != 1
+                    || !product_code(&m.product_code)
+                    || !literal(&m.publisher)
+                    || !exe(&m.filename)
+                    || m.filename.contains('/')
+                    || !self.markers.contains(&m.filename)
+                    || !self.hashes.contains(&m.sha256)
+                    || self.remove_if.is_some()
+                    || self
+                        .hash_filename
+                        .as_ref()
+                        .is_some_and(|n| !n.eq_ignore_ascii_case(&m.filename))
+                    || c.installers.iter().any(|e| e.sha256 == m.sha256)
+                    || hardening_target(&format!("Local/{}", self.folders[0])).is_none()
+                    || product_key(&self.folders[0]) != product_key(&self.id))
+            {
+                return Err(
+                    "machineMsi requires one exact name, product folder, registered MSI identity and signed EXE marker hash",
+                );
+            }
+            let mut ids = HashSet::new();
+            if self.hashes.is_empty()
+                || self.authenticode.is_some()
+                || self.regex.is_some()
+                || !self.aliases.is_empty()
+                || !self.exclude.is_empty()
+                || matches!(
+                    self.id.as_str(),
+                    INVENTORY_ID | "wps-office" | "pdf-prime" | "manualz-pdf"
+                )
+                || !(1..=4).contains(&c.retry_count)
+                || c.remove_verified_installers != (c.scan_temp || c.scan_downloads)
+                || c.remove_verified_installers == c.installers.is_empty()
+                || c.installers.len() > 32
+                || c.installers.iter().any(|i| {
+                    !self.hashes.contains(&i.sha256)
+                        || !ids.insert(&i.sha256)
+                        || !(68..=2_147_483_648).contains(&i.bytes)
+                        || !(3..=128).contains(&i.publisher.len())
+                        || i.publisher.trim() != i.publisher
+                        || reserved(&i.publisher.to_ascii_lowercase())
+                        || !i
+                            .publisher
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" ._()+,-&".contains(&b))
+                })
+                || ((c.remove_empty_directories || c.remove_orphaned_shortcuts)
+                    && self.folders.is_empty())
+                || (c.verify_uninstall && self.names.is_empty())
+            {
+                return Err(
+                    "cleanup requires bounded options and exact product hashes, folders, names and installer identities",
+                );
+            }
         }
         if !self.exclude.is_empty() && self.regex.is_none() {
             return Err("exclude needs a display-name regex on the same rule");
@@ -589,9 +709,15 @@ impl Library {
         let mut names = HashMap::new();
         let mut patterns = HashSet::new();
         let mut signed_filenames = HashSet::new();
+        let mut msi_codes = HashSet::new();
         let mut pairs = 0usize;
         for r in &lib.entries {
             r.validate().map_err(|e| format!("{}: {e}", r.id))?;
+            if let Some(msi) = r.cleanup.as_ref().and_then(|c| c.machine_msi.as_ref())
+                && !msi_codes.insert(&msi.product_code)
+            {
+                return Err("duplicate MSI product code".into());
+            }
             if !ids.insert(&r.id) {
                 return Err(format!("duplicate id {}", r.id));
             }
@@ -647,6 +773,32 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_msi_is_bound_to_a_named_registered_product_and_signed_marker() {
+        let mut r = serde_json::json!({"id":"example-viewer","label":"Example Viewer","names":["Example Viewer"],
+            "folders":["Example Viewer"],"markers":["Viewer.exe"],"hashes":["1".repeat(64)],"source":"https://example.org/viewer",
+            "cleanup":{"retryCount":4,"scanTemp":false,"scanDownloads":false,"removeVerifiedInstallers":false,
+                "removeEmptyDirectories":true,"removeOrphanedShortcuts":true,"verifyUninstall":true,
+                "machineMsi":{"productCode":"{11111111-2222-3333-4444-555555555555}","publisher":"Example Corp","filename":"Viewer.exe","sha256":"1".repeat(64)}}});
+        let valid = |x: &serde_json::Value| {
+            serde_json::from_str::<Rule>(&x.to_string()).is_ok_and(|r| r.validate().is_ok())
+        };
+        assert!(valid(&r));
+        for (k, v) in [
+            ("productCode", "invalid"),
+            ("publisher", "Kingsoft"),
+            ("filename", "Different.exe"),
+            ("sha256", "unapproved"),
+            ("command", "unsupported"),
+        ] {
+            let mut bad = r.clone();
+            bad["cleanup"]["machineMsi"][k] = serde_json::json!(v);
+            assert!(!valid(&bad));
+        }
+        r["folders"] = serde_json::json!(["Windows"]);
+        assert!(!valid(&r));
+    }
 
     #[test]
     fn fixed_inventory_entry_rejects_all_action_fields_and_identity_changes() {

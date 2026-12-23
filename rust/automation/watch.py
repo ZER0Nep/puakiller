@@ -28,6 +28,7 @@ SIGNED = "library/signed.json"
 SIGNED_V2 = "library/signed-v2.json"
 SIGNED_V3 = "library/signed-v3.json"
 SIGNED_V4 = "library/signed-v4.json"
+SIGNED_V6 = "library/signed-v6.json"
 SIGNED_V5 = "library/signed-v5.json"
 
 def require(ok, reason):
@@ -103,10 +104,14 @@ def materialize(work, head):
 
 def build(config, work, head, version):
     count = materialize(work, head)
+    shutil.copytree(STATE/"cargo-seed", work/".cargo-cache")
+    return compile_bundle(config, work, version, count)
+
+
+def compile_bundle(config, work, version, count):
     image = config["image"]
     require(re.fullmatch("sha256:[0-9a-f]{64}",image),"expected a pinned local builder image")
     require(re.fullmatch(r"2\.1\.\d{1,5}",version), "invalid release version")
-    shutil.copytree(STATE/"cargo-seed", work/".cargo-cache")
     subprocess.run(["docker", "run", "--rm", "--pull=never", "--network=none",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cpus=3", "--memory=4g", "--pids-limit=384",
@@ -128,8 +133,52 @@ def build(config, work, head, version):
     require((out/ASSETS[-1]).read_text()=="".join(lines), "checksum mismatch")
     return out
 
-def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4, signed_v5):
-    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4, SIGNED_V5:signed_v5}
+def offline_input(ledger, config, entries, raw, signed_v6):
+    # The local signing ledger authenticates the exact reviewed snapshot. Never
+    # take approval IDs from the checkout, a webhook or a PR-supplied list.
+    verified = signing.previous(ledger, config["catalog_key"])
+    require(verified is not None, "missing local signing ledger")
+    record, payload = verified
+    require(record["entries"] == entries and payload["format"] == signing.FORMAT_V6
+            and record["envelope_v6"].encode() == signed_v6, "unexpected approval snapshot")
+    require((signing.compact(payload["catalog"]) + "\n").encode() == raw,
+            "approval catalog does not match the tested release")
+    now = int(time.time())
+    require(payload["issued"] <= now + 300 and now < payload["expires"]
+            and 0 < payload["expires"] - payload["issued"] <= signing.LIFETIME,
+            "approval snapshot outside validity period")
+    allowed = set(payload["approved"])
+    rows = [r for r in payload["catalog"]["entries"] if r["id"] in allowed]
+    require(rows and len(rows) == len(payload["approved"]) == len(allowed)
+            and all(r.get("hashes") and "authenticode" not in r and
+                    r["id"] not in {"wps-office", "kingsoft-antivirus"} for r in rows),
+            "unsupported or empty offline approval set")
+    return (json.dumps({"schema": 1, "entries": rows}, ensure_ascii=False, indent=2)+"\n").encode()
+
+
+def align_offline(out, config, version, entries, ledger, raw, signed_v6):
+    # Only replace the data input in this disposable Docker build tree. Neither
+    # executable can be published until the final artifacts match the ledger.
+    approved = offline_input(ledger, config, entries, raw, signed_v6)
+    work = out.parents[2]
+    require(out == work/"rust/target/bundle" and out.resolve() == out
+            and (out/"catalog.json").read_bytes() == raw, "unexpected build workspace")
+    path = work/"rust/approved.json"
+    require(path.is_file() and path.resolve() == path, "invalid build approval input")
+    if path.read_bytes() != approved:
+        catalog = json.loads(raw)
+        count = len(catalog["entries"]) + len(catalog.get("detections", []))
+        path.write_bytes(approved)
+        # Reuse the sandbox's Cargo cache. A new review or revocation has
+        # changed the embedded bytes, so retest and rebuild before upload.
+        require(compile_bundle(config, work, version, count) == out, "unexpected rebuilt path")
+    require((out/"catalog.json").read_bytes() == raw and path.read_bytes() == approved
+            and approved in (out/ASSETS[0]).read_bytes(), "offline EXE approval mismatch")
+    print("Verified offline approval parity:", len(json.loads(approved)["entries"]), "reviewed rules.")
+
+
+def update_catalog(head, lib, signed, signed_v2, signed_v3, signed_v4, signed_v5, signed_v6):
+    files = {CATALOG:lib, SIGNED:signed, SIGNED_V2:signed_v2, SIGNED_V3:signed_v3, SIGNED_V4:signed_v4, SIGNED_V5:signed_v5, SIGNED_V6:signed_v6}
     current = {}
     for item in git("ls-tree", "-z", head, *files).split(b"\0"):
         if item:
@@ -183,9 +232,9 @@ def publish(head, entries, version, out):
             "body":"Windows x64. Both builds are unsigned. Compare the downloads against SHA256SUMS.txt.\n\n"
                 "- **puakiller-l.exe** uses the included library offline.\n"
                 "- **puakiller-o.exe** verifies signed rules from GitHub. If verification fails or the feed is unavailable, it only reports detections.\n\n"
-                "From v2.1.8, [Installed Apps rules](https://github.com/TOTH-INC/puakiller/tree/"+tag+
-                "/library#match-app-names) support aliases, full-name regex and exact per-rule exclusions. "
-                "These matches are for review only. Update the EXE once to use the new rule format.\n\n"
+                "v2.1.13 adds reviewed cleanup options, including verified per-profile temporary installers, empty product directories and orphaned Start Menu links. Older readers omit rules requiring these options. The offline EXE embeds the same reviewed rules as the signed online "
+                "library at release time. [Contribute one JSON file](https://github.com/TOTH-INC/puakiller/tree/"
+                +tag+"/library). No Rust edit needed for supported rules.\\n\\n"
                 "**A normal launch automatically attempts to uninstall classic WPS Office for the current user.** "
                 "Close WPS first. This requires a non-elevated owner and a verified quiet uninstaller. "
                 "Both EXEs run without arguments. "
@@ -196,7 +245,7 @@ def publish(head, entries, version, out):
                 "installations. For classic per-user Kingsoft WPS, SYSTEM permanently removes only "
                 "verified editor EXEs across local profiles, even when signed out. This is partial "
                 "cleanup. Settings, registration and updaters may remain. Store apps are excluded. "
-                "SYSTEM also permanently removes approved WPS installers in profile Downloads trees "
+                "SYSTEM also permanently removes approved WPS installers in profile Downloads and Local Temp trees "
                 "after matching size, SHA-256 and Authenticode. "
                 "SYSTEM protects missing, approved AppData folders across all validated profiles. "
                 "Existing folder permissions stay unchanged. [ACL rules](https://github.com/TOTH-INC/puakiller/"
@@ -237,7 +286,7 @@ def tick(config, mode):
         # snapshot() still checks the exact pinned Rust and entry point trees.
         # Successful publication increments next_patch, consuming the request.
         engine_release = config.get("engine_release") == "2.1."+str(state["next_patch"])
-        if (not engine_release and state.get("signed_format")==signing.FORMAT_V5
+        if (not engine_release and state.get("signed_format")==signing.FORMAT_V6
                 and state.get("signed_at") and time.time() < state["signed_at"] + signing.REFRESH
                 and latest()==state["head"]):
             return
@@ -249,7 +298,7 @@ def tick(config, mode):
         *files, issued = signing.prepare(ledger, config, state, head, entries, None, git, api, REMOTE)
         require(latest()==head, "main changed during catalog check")
         head = update_catalog(head, *files)
-        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V5})
+        save({**state,"head":head,"signed_at":issued,"signed_format":signing.FORMAT_V6})
         print("Entries unchanged. No release.")
         return
     version = "2.1."+str(state["next_patch"] if state else 0)
@@ -263,10 +312,12 @@ def tick(config, mode):
         require(latest()==head, "main changed during build, retrying on the next tick")
         *files, issued = signing.prepare(ledger, config, state, head, entries,
                                         (out/"catalog.json").read_bytes(), git, api, REMOTE)
+        align_offline(out, config, version, entries, ledger, files[0], files[-1])
+        require(latest()==head, "main changed during offline approval check")
         head = update_catalog(head, *files)
         publish(head,entries,version,out)
         save({"head":head,"entries":entries,"next_patch":state["next_patch"]+1,"release":version,
-              "signed_at":issued,"signed_format":signing.FORMAT_V5})
+              "signed_at":issued,"signed_format":signing.FORMAT_V6})
         print("Published",version,entries)
 
 def main():

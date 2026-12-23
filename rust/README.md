@@ -4,12 +4,18 @@ No pop-up. You've clicked enough of those.
 
 Library cleanup **permanently deletes** EXEs that match approved hashes. Name matches get logged. SYSTEM also applies the WPS policy below.
 
-- `-l` uses [bundled approvals](approved.json) offline.
+- `-l` uses approvals embedded from the verified release snapshot.
 - `-o` v2.1.1+ checks the signed library each run. Look for `Ed25519 verified` and the sequence number. If the feed is missing, invalid, expired or older than the last accepted version, bundled rules run in **detection only** mode.
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
 
-### Rule conditions in the v2.1.8
+### Reviewed cleanup
+
+v2.1.13 reads [v6 rules](../library/README.md#reviewed-cleanup-in-v2113). A normal launch opens no window. Only SYSTEM scans every local profile. An elevated administrator is a different Windows identity. The per-user WPS vendor uninstall runs only for a non-elevated owner.
+
+After verified removals, SYSTEM checks supported Start Menu links and empty product folders before enforcing ACLs. It reports remaining installed-app entries in loaded hives, WPS Explorer open commands and WPS printer registrations. Settings, shared components, documents and WPS Cloud Files are preserved. Missing registrations alone do not prove a full uninstall.
+
+### Rule conditions in v2.1.8
 
 Both editions validate [JSON rules](../library/README.md#json-rules-in-the-v218). An optional `removeIf` narrows a reviewed hash match by scan location and exact file size. The complete rule must match its approval. A failed condition leaves the file intact.
 
@@ -23,7 +29,7 @@ The online edition uses the signed v4 feed in v2.1.8. From v2.1.9, the online ed
 
 SYSTEM attempts to uninstall machine-wide WPS Office or Kingsoft Office. It checks the product and publisher, then requires a matching Windows Installer registration or a signed, administrator-controlled WPS uninstaller under Program Files with a registered quiet command. Open editors, unsupported packages and unconfirmed removals are logged.
 
-From v2.1.7, SYSTEM also checks `AppData\Local\Kingsoft\WPS Office\<version>\office6` for `wps.exe`, `et.exe`, `wpp.exe` and `wpspdf.exe` in every validated local profile, including signed-out users. Each file needs a trusted WPS signer, embedded product name `WPS Office`, matching original filename and an unchanged SHA-256 at deletion. Open editors prevent removal. No program from the profile runs as SYSTEM.
+From v2.1.7, SYSTEM also checks `AppData\Local\Kingsoft\WPS Office\<version>\office6` for `wps.exe`, `et.exe`, `wpp.exe` and `wpspdf.exe` in every validated local profile, including signed-out users. Each file needs a trusted WPS signer, embedded product name `WPS Office`, matching original filename and an unchanged SHA-256 at deletion. Additional WPS layouts include Local/Programs and Apps. Registered locations under those roots may include a vendor directory. Other custom paths are logged for review. Open editors prevent removal. No program from the profile runs as SYSTEM.
 
 `WPS PARTIAL CLEANUP` means editor files were permanently deleted. Registration, updaters and settings can remain. An update could restore the editors. Store packages, user documents and other Kingsoft apps are outside this action.
 
@@ -31,7 +37,7 @@ After cleanup, SYSTEM applies every approved [harden](../library/README.md) path
 
 A missing target gets an empty directory with a protected Windows ACL. Users can read it. Administrators and SYSTEM retain full control. Existing folder permissions stay untouched, even after partial WPS cleanup. This can prevent a normal reinstall at that path. Someone with sufficient rights on the parent can still replace the directory. Removing a rule leaves existing directories in place.
 
-Look for `UNINSTALLED`, `UNINSTALL FAILED` and `ACL DONE` in the log. Contributed paths require approval of the exact rule online and an exact match in [approved.json](approved.json) offline. The WPS policy is built into both editions.
+Look for `UNINSTALLED`, `UNINSTALL FAILED` and `ACL DONE` in the log. Contributed paths need exact review. The release builder synchronizes the offline approval set with the signed feed. The WPS policy is built into both editions.
 
 | Run as | Profiles scanned | Logs |
 | --- | --- | --- |

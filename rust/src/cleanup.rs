@@ -52,6 +52,7 @@ struct Totals {
 #[derive(Default)]
 pub struct Report {
     pub scope: String,
+    pub home: Option<PathBuf>,
     pub notes: Vec<String>,
     pub hits: Vec<Hit>,
     pub skipped: usize,
@@ -65,6 +66,8 @@ struct Action<'a> {
     description: String,
     editor: bool,
     setup_home: Option<&'a Path>,
+    options: Option<&'a crate::library::Cleanup>,
+    leftover: bool,
 }
 
 pub struct Run {
@@ -136,6 +139,23 @@ impl Run {
     // One coordinator writes the log. At most two independent approvals are
     // outstanding, and both must be on disk before either file can be touched.
     pub fn process(&mut self, reports: &[Report], workers: usize) -> io::Result<()> {
+        self.process_inner(reports, workers, None)
+    }
+    pub fn profiles(
+        &mut self,
+        reports: &[Report],
+        workers: usize,
+        index: &scan::Index<'_>,
+    ) -> io::Result<()> {
+        self.process_inner(reports, workers, Some(index))
+    }
+    fn process_inner(
+        &mut self,
+        reports: &[Report],
+        workers: usize,
+        index: Option<&scan::Index<'_>>,
+    ) -> io::Result<()> {
+        let mut removed = vec![Vec::new(); reports.len()];
         let mut totals: Vec<_> = reports
             .iter()
             .map(|r| Totals {
@@ -180,6 +200,14 @@ impl Run {
                     description,
                     editor: hit.is_editor(),
                     setup_home: hit.setup_home(),
+                    leftover: hit.is_leftover(),
+                    options: index.and_then(|i| {
+                        if hit.product_id == "wps-office" && i.wps_inventory() {
+                            scan::office_policy()
+                        } else {
+                            i.policy(&hit.product_id)?.cleanup.as_ref()
+                        }
+                    }),
                 });
             }
         }
@@ -197,6 +225,11 @@ impl Run {
                 match result {
                     Ok(retries) => {
                         counts.removed += 1;
+                        if job.leftover
+                            && let Some(options) = job.options
+                        {
+                            removed[job.owner].push((job.path, job.product_id, options));
+                        }
                         if job.editor {
                             editors_removed[job.owner] += 1;
                         }
@@ -215,6 +248,25 @@ impl Run {
                 }
             }
             self.log.sync_data()?;
+        }
+        for ((r, items), count) in reports.iter().zip(removed).zip(&mut totals) {
+            if let Some(home) = &r.home
+                && !items.is_empty()
+                && session::system()?
+            {
+                for (detail, result) in crate::post::tidy(home, &items) {
+                    match result {
+                        Ok(()) => {
+                            count.removed += 1;
+                            self.note(&format!("REMOVED | {detail}"))?;
+                        }
+                        Err(e) => {
+                            count.skipped += 1;
+                            self.note(&format!("SKIPPED | {detail} | {e}"))?;
+                        }
+                    }
+                }
+            }
         }
         for ((report, counts), n) in reports.iter().zip(totals).zip(editors_removed) {
             if n > 0 {
@@ -251,16 +303,25 @@ impl Run {
     }
 
     pub fn uninstall_result(&mut self, result: io::Result<String>) -> io::Result<()> {
+        self.product_uninstall("wps-office", "WPS Office", result)
+    }
+
+    pub(crate) fn product_uninstall(
+        &mut self,
+        id: &str,
+        label: &str,
+        result: io::Result<String>,
+    ) -> io::Result<()> {
         match result {
             Ok(detail) => {
-                self.products_found.insert("wps-office".into());
-                self.products_with_removals.insert("wps-office".into());
+                self.products_found.insert(id.into());
+                self.products_with_removals.insert(id.into());
                 self.totals.removed += 1;
-                self.note(&format!("UNINSTALLED | WPS Office | {detail}"))
+                self.note(&format!("UNINSTALLED | {label} | {detail}"))
             }
             Err(e) => {
                 self.totals.failed += 1;
-                self.note(&format!("UNINSTALL FAILED | WPS Office | {e}"))
+                self.note(&format!("UNINSTALL FAILED | {label} | {e}"))
             }
         }
     }
@@ -349,7 +410,7 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-const RETRY_MS: [u64; 2] = [50, 150];
+const RETRY_MS: [u64; 3] = [50, 150, 450];
 const SHARING: i32 = ERROR_SHARING_VIOLATION.0 as i32;
 const LOCKED: i32 = ERROR_LOCK_VIOLATION.0 as i32;
 
@@ -364,6 +425,13 @@ fn file_error(error: windows::core::Error) -> io::Error {
 }
 
 pub(crate) fn retry_locked<T>(
+    attempt: impl FnMut() -> io::Result<T>,
+    wait: impl FnMut(Duration),
+) -> io::Result<(T, usize)> {
+    retry_budget(3, attempt, wait)
+}
+fn retry_budget<T>(
+    attempts: u8,
     mut attempt: impl FnMut() -> io::Result<T>,
     mut wait: impl FnMut(Duration),
 ) -> io::Result<(T, usize)> {
@@ -379,7 +447,11 @@ pub(crate) fn retry_locked<T>(
             _ if retries == 0 => return Err(e),
             _ => return Err(io::Error::new(e.kind(), format!("{e} | retries={retries}"))),
         };
-        let Some(&delay) = RETRY_MS.get(retries) else {
+        let Some(&delay) = RETRY_MS
+            .iter()
+            .take(usize::from(attempts.saturating_sub(1)))
+            .nth(retries)
+        else {
             return Err(io::Error::other(format!(
                 "{reason} | {e} | retries exhausted ({retries})"
             )));
@@ -390,7 +462,11 @@ pub(crate) fn retry_locked<T>(
 }
 
 fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<usize> {
-    let (_, retries) = retry_locked(|| verify_and_mark(job, this_exe), std::thread::sleep)?;
+    let (_, retries) = retry_budget(
+        job.options.map_or(3, |p| p.retry_count),
+        || verify_and_mark(job, this_exe),
+        std::thread::sleep,
+    )?;
     // Never retry disposition after it succeeded. A new file may now own this path.
     match fs::symlink_metadata(job.path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(retries),
@@ -408,10 +484,15 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     // The verified content hash survives closing the Authenticode read handle.
     // Re-pin the exact tree before the exclusive hash and disposition.
     let _pins = if let Some(home) = job.setup_home {
-        if !session::system()? || !scan::in_downloads(src, home) {
+        if !session::system()? || !scan::in_setup_area(src, home) {
             return Err(invalid(
-                "WPS installer requires LocalSystem and a profile Downloads path",
+                "Installer requires LocalSystem and a verified profile setup path",
             ));
+        }
+        crate::wps_profile::pin_ancestors(src)?
+    } else if job.leftover && !job.editor && job.options.is_some() {
+        if !session::system()? {
+            return Err(invalid("Reviewed profile cleanup needs SYSTEM"));
         }
         crate::wps_profile::pin_ancestors(src)?
     } else if job.editor {
@@ -440,6 +521,24 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     {
         return Err(invalid("Path identifies the running cleaner"));
     }
+    mark_exact(src, job.hash, false)
+}
+
+pub(crate) fn remove_link(src: &Path, hash: &str) -> io::Result<()> {
+    if !src
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        || !session::system()?
+        || !session::fixed_disk(src)
+    {
+        return Err(invalid("Expected a local profile shortcut"));
+    }
+    let _pins = crate::wps_profile::pin_ancestors(src)?;
+    scan::check_path(src)?;
+    mark_exact(src, hash, true)
+}
+
+fn mark_exact(src: &Path, expected: &str, link: bool) -> io::Result<()> {
     // Open exclusively. Never follow a final reparse point or modify ACLs.
     let f = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ.0 | DELETE.0)
@@ -479,7 +578,10 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
             return Err(invalid(reason));
         }
     }
-    if scan::file_digest(f.try_clone()?)? != job.hash {
+    if link && f.metadata()?.len() > 65536 {
+        return Err(invalid("Oversized shortcut"));
+    }
+    if scan::file_digest(f.try_clone()?)? != expected {
         return Err(invalid("SHA-256 no longer matches the approved hash"));
     }
     scan::check_path(src)?;
@@ -502,6 +604,23 @@ fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewed_retries_stop_at_four_attempts() {
+        let mut attempts = 0;
+        let mut waits = Vec::new();
+        let result = retry_budget(
+            4,
+            || {
+                attempts += 1;
+                Err::<(), _>(io::Error::from_raw_os_error(SHARING))
+            },
+            |d| waits.push(d.as_millis()),
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 4);
+        assert_eq!(waits, [50, 150, 450]);
+    }
 
     #[test]
     fn transient_locks_rerun_the_entire_attempt() {

@@ -14,6 +14,8 @@ mod desktop;
 mod hardening;
 #[cfg(any(windows, test))]
 mod library;
+#[cfg(windows)]
+mod post;
 #[cfg(any(windows, test))]
 mod scan;
 #[cfg(windows)]

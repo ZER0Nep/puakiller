@@ -15,6 +15,7 @@ struct Setup {
 
 #[derive(serde::Deserialize)]
 struct OfficeSource {
+    cleanup: library::Cleanup,
     #[serde(default, rename = "downloadInstallers")]
     setups: Vec<Setup>,
     #[serde(flatten)]
@@ -46,6 +47,7 @@ fn main() {
         println!("cargo:rerun-if-changed={name}");
     }
     let mut setups = Vec::new();
+    fs::write(out.join("office-policy.json"), b"null").unwrap();
     let mut entries = Vec::new();
     let mut detections = Vec::new();
     for item in fs::read_dir(dir).expect("missing library/entries") {
@@ -83,7 +85,26 @@ fn main() {
                 );
                 setups.push(entry);
             }
-            input.rule
+            let office = input.rule;
+            let c = input.cleanup;
+            assert!(
+                c.scan_temp
+                    && c.scan_downloads
+                    && c.remove_verified_installers
+                    && c.remove_empty_directories
+                    && c.remove_orphaned_shortcuts
+                    && c.verify_uninstall
+                    && c.retry_count == 4
+                    && c.installers.is_empty()
+                    && c.machine_msi.is_none(),
+                "unexpected WPS policy"
+            );
+            fs::write(
+                out.join("office-policy.json"),
+                serde_json::to_vec(&c).unwrap(),
+            )
+            .unwrap();
+            office
         } else {
             serde_json::from_slice(&raw).unwrap_or_else(|e| panic!("{path:?}: {e}"))
         };

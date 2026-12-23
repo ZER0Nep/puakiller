@@ -20,5 +20,14 @@
       "bytes": 267308336,
       "publisher": "Zhuhai Kingsoft Office Software Co., Ltd."
     }
-  ]
+  ],
+  "cleanup": {
+    "scanTemp": true,
+    "scanDownloads": true,
+    "removeVerifiedInstallers": true,
+    "removeEmptyDirectories": true,
+    "removeOrphanedShortcuts": true,
+    "verifyUninstall": true,
+    "retryCount": 4
+  }
 }

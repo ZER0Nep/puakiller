@@ -39,7 +39,7 @@ def build():
             sys.exit(f"Unexpected WinHTTP dependency in {name}")
         if "/TOTH-INC/puakiller/main/library/catalog.json".encode("utf-16le") in blob:
             sys.exit(f"Unexpected unsigned update URL in {name}")
-        if ("/TOTH-INC/puakiller/main/library/signed-v5.json".encode("utf-16le") in blob) != (mode=="o"):
+        if ("/TOTH-INC/puakiller/main/library/signed-v6.json".encode("utf-16le") in blob) != (mode=="o"):
             sys.exit(f"Unexpected update URL in {name}")
         if b"winverifytrust" not in imports:
             sys.exit(f"Missing Authenticode verification in {name}")
