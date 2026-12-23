@@ -74,7 +74,7 @@ fn registrations(
                 if office && hive != "HKLM" {
                     report
                         .notes
-                        .push("WPS | per-user installation | machine uninstall unavailable".into());
+                        .push("WPS | per-user registration | registration retained".into());
                 }
                 report.hits.push(Hit::registered(r));
             }
@@ -201,7 +201,7 @@ fn scan_locations(
 
 type ProfileEntry = io::Result<(String, PathBuf)>;
 
-fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report {
+fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize, wps: bool) -> Report {
     let mut report = Report {
         scope: home.display().to_string(),
         ..Default::default()
@@ -220,6 +220,9 @@ fn profile(index: &Index<'_>, sid: &str, home: &Path, workers: usize) -> Report 
         Err(e) => {
             skip(&mut report, format_args!(r"HKU\{sid}"), e);
         }
+    }
+    if wps {
+        crate::wps_profile::inspect(home, &mut report);
     }
     let local = home.join("AppData").join("Local");
     let roots = [
@@ -297,7 +300,7 @@ fn all_profiles(
         }
         let per_profile = workers / batch.len();
         let reports = crate::work::map(batch, workers, |(sid, home)| {
-            profile(index, sid, home, per_profile)
+            profile(index, sid, home, per_profile, wps)
         });
         log.process(&reports, workers)?;
     }
@@ -630,7 +633,12 @@ mod tests {
             fs::write(exe, sample).unwrap();
         }
         fs::write(&keep, [sample.as_slice(), &[2]].concat()).unwrap();
+        // This fixture simulates hash cleanup under a regular test account.
+        // The ACL pass has a separate multi-profile test with a mock backend.
         let mut rules = scan::rules();
+        for r in &mut rules {
+            r.harden.clear();
+        }
         rules
             .iter_mut()
             .find(|r| r.label == "OneBrowser")

@@ -10,5 +10,8 @@
   "hashes": [
     "6bb5a82d9acd6d846d5ebd928ec8eec8c0ac67cf7a76d3c6b0e225169fd382e3"
   ],
+  "harden": [
+    "Local/Programs/UFile"
+  ],
   "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L362"
 }

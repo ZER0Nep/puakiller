@@ -358,6 +358,7 @@ mod tests {
         let mut r: Rule =
             serde_json::from_slice(include_bytes!("../../library/entries/one-launch.json"))
                 .unwrap();
+        r.harden.clear();
         for root in ["Local", "Local/Programs", "Roaming"] {
             r.harden.push(format!("{root}/OneLaunch"));
         }

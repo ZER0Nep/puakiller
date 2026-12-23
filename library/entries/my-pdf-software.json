@@ -16,5 +16,8 @@
   "hashes": [
     "4365f595f7d9626eb25d229efe2d4f8160d9fafc2ed975505c1832df3664c7dd"
   ],
+  "harden": [
+    "Local/Programs/MyPdfSoftware"
+  ],
   "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L370"
 }

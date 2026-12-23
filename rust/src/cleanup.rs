@@ -63,6 +63,7 @@ struct Action<'a> {
     path: &'a Path,
     hash: &'a str,
     description: String,
+    editor: bool,
 }
 
 pub struct Run {
@@ -141,6 +142,7 @@ impl Run {
                 ..Default::default()
             })
             .collect();
+        let mut editors_removed = vec![0usize; reports.len()];
         let mut seen = HashSet::new();
         let mut jobs = Vec::new();
         for (owner, report) in reports.iter().enumerate() {
@@ -175,6 +177,7 @@ impl Run {
                     path,
                     hash,
                     description,
+                    editor: hit.is_editor(),
                 });
             }
         }
@@ -192,6 +195,9 @@ impl Run {
                 match result {
                     Ok(retries) => {
                         counts.removed += 1;
+                        if job.editor {
+                            editors_removed[job.owner] += 1;
+                        }
                         self.products_with_removals
                             .insert(job.product_id.to_owned());
                         self.note(&format!("REMOVED | {description} | retries={retries}"))?;
@@ -208,7 +214,10 @@ impl Run {
             }
             self.log.sync_data()?;
         }
-        for (report, counts) in reports.iter().zip(totals) {
+        for ((report, counts), n) in reports.iter().zip(totals).zip(editors_removed) {
+            if n > 0 {
+                self.note(&format!("WPS PARTIAL CLEANUP | {} | editors_removed={n} | user registration, settings and updater may remain", report.scope))?;
+            }
             let Totals {
                 removed,
                 review,
@@ -389,6 +398,17 @@ fn remove_verified(job: &Action<'_>, this_exe: &Path) -> io::Result<usize> {
 
 fn verify_and_mark(job: &Action<'_>, this_exe: &Path) -> io::Result<()> {
     let src = job.path;
+    // The verified content hash survives closing the Authenticode read handle.
+    // Re-pin the exact tree before the exclusive hash and disposition.
+    let _pins = if job.editor {
+        if !session::system()? {
+            return Err(invalid("WPS editor removal requires LocalSystem"));
+        }
+        crate::wps::editors_closed()?;
+        crate::wps_profile::pin_ancestors(src)?
+    } else {
+        Vec::new()
+    };
     scan::check_path(src)?;
     if !session::fixed_disk(src) {
         return Err(invalid("Path is not on a fixed disk"));
@@ -578,9 +598,55 @@ mod tests {
         )
     }
     #[test]
+    fn built_in_acl_baseline_covers_only_the_approved_paths() {
+        let baseline = crate::library::Library::parse(include_bytes!("../approved.json")).unwrap();
+        let index = scan::Index::fixture(&baseline.entries);
+        let root = fixture("approved-acls");
+        let homes = [
+            ("a".to_owned(), root.join("A")),
+            ("b".to_owned(), root.join("B")),
+        ];
+        let mut run = Run::start(&root).unwrap();
+        let mut calls = HashSet::new();
+        run.enforce_acls(&homes, &index, true, |p, relative| {
+            assert!(calls.insert((p.to_owned(), relative.to_string())));
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(calls.len(), 32);
+        for (_, home) in &homes {
+            for path in [
+                "Local/Artificius Browser",
+                "Local/InstallCore",
+                "Local/JustAskJacky",
+                "Local/OneBrowser",
+                "Local/OneLaunch",
+                "Local/PCAppStore",
+                "Local/PDFView",
+                "Local/Web Companion",
+                "Local/Programs/GooPDF",
+                "Local/Programs/MyPdfSoftware",
+                "Local/Programs/OneBrowser",
+                "Local/Programs/PDF Spark",
+                "Local/Programs/SolidDocuments",
+                "Local/Programs/UFile",
+                "Roaming/DocumentTransform",
+                "Local/Kingsoft/WPS Office",
+            ] {
+                assert!(calls.contains(&(home.clone(), path.to_string())));
+            }
+        }
+        assert_eq!(run.finish(index.rule_count(), 2, 0).unwrap(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn all_reviewed_acls_run_once_per_profile_even_without_a_removal() {
         let root = fixture("workstation");
         let mut rules = scan::rules();
+        for r in &mut rules {
+            r.harden.clear();
+        }
         for (id, dir) in [("one-browser", "OneBrowser"), ("one-launch", "OneLaunch")] {
             let rule = rules.iter_mut().find(|r| r.id == id).unwrap();
             rule.harden = vec![format!("Local/{dir}")];

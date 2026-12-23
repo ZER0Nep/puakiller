@@ -2,20 +2,24 @@
 
 No pop-up. You've clicked enough of those.
 
-Only confirmed EXEs with approved hashes are **permanently deleted**. Name matches get logged.
+Library cleanup **permanently deletes** EXEs that match approved hashes. Name matches get logged. SYSTEM also applies the WPS policy below.
 
 - `-l` uses [bundled approvals](approved.json) offline.
 - `-o` v2.1.1+ checks the signed library each run. Look for `Ed25519 verified` and the sequence number. If the feed is missing, invalid, expired or older than the last accepted version, bundled rules run in **detection only** mode.
 
 Starting with v2.1.4, [Authenticode rules](../library/entries/pdf-prime.json) check the exact EXE filename and the trusted signer's common name. Windows uses cached revocation data. A trust failure is logged as `SKIPPED`. A match logs `REVIEW ONLY` with the publisher and SHA-256. A signature alone never authorizes deletion.
 
-### Workstation policy from v2.1.6
+### Workstation policy
 
-SYSTEM attempts to uninstall machine-wide WPS Office or Kingsoft Office. It checks the product and publisher, then requires a matching Windows Installer registration or a signed, administrator-controlled WPS uninstaller under Program Files with a registered quiet command. Open editors, unsupported packages and unconfirmed removals are logged. Per-user installations are reported only. The scanner never launches an uninstaller from a user profile.
+SYSTEM attempts to uninstall machine-wide WPS Office or Kingsoft Office. It checks the product and publisher, then requires a matching Windows Installer registration or a signed, administrator-controlled WPS uninstaller under Program Files with a registered quiet command. Open editors, unsupported packages and unconfirmed removals are logged.
 
-After cleanup, SYSTEM applies every approved [harden](../library/README.md) path to every validated local profile, including when nothing was removed. The built-in WPS policy covers `AppData\Local\Kingsoft\WPS Office`. If needed, the shared Kingsoft parent is created with ordinary inherited permissions. Other Kingsoft products stay outside the policy. Online fallback skips both uninstall and folder protection.
+From v2.1.7, SYSTEM also checks `AppData\Local\Kingsoft\WPS Office\<version>\office6` for `wps.exe`, `et.exe`, `wpp.exe` and `wpspdf.exe` in every validated local profile, including signed-out users. Each file needs a trusted WPS signer, embedded product name `WPS Office`, matching original filename and an unchanged SHA-256 at deletion. Open editors prevent removal. No program from the profile runs as SYSTEM.
 
-A missing target gets an empty directory with a protected Windows ACL. Users can read it. Administrators and SYSTEM retain full control. Existing paths and parent permissions stay untouched. This can prevent a normal reinstall at that path. Someone with sufficient rights on the parent can still replace the directory. Removing a rule leaves existing directories in place.
+`WPS PARTIAL CLEANUP` means editor files were permanently deleted. Registration, updaters and settings can remain. An update could restore the editors. Store packages, user documents and other Kingsoft apps are outside this action.
+
+After cleanup, SYSTEM applies every approved [harden](../library/README.md) path to every validated local profile, including when nothing was removed. The built-in WPS policy covers `AppData\Local\Kingsoft\WPS Office`. If needed, the shared Kingsoft parent is created with ordinary inherited permissions. Other Kingsoft products stay outside the policy. Online fallback skips every removal and ACL action.
+
+A missing target gets an empty directory with a protected Windows ACL. Users can read it. Administrators and SYSTEM retain full control. Existing folder permissions stay untouched, even after partial WPS cleanup. This can prevent a normal reinstall at that path. Someone with sufficient rights on the parent can still replace the directory. Removing a rule leaves existing directories in place.
 
 Look for `UNINSTALLED`, `UNINSTALL FAILED` and `ACL DONE` in the log. Contributed paths require approval of the exact rule online and an exact match in [approved.json](approved.json) offline. The WPS policy is built into both editions.
 

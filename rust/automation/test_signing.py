@@ -65,6 +65,20 @@ def reviewed_merge(commit, changes, owner=83472500):
 
 
 class ApprovalGate(unittest.TestCase):
+    def test_initial_acls_allow_only_exact_previously_approved_rules(self):
+        old = catalog(rule("viewer"))
+        updated = catalog(rule("viewer") | {"harden": ["Local/Viewer"]})
+        last = {"catalog": old, "approved": ["viewer"]}
+        raw = (s.compact(updated) + "\n").encode()
+        with patch.object(s, "ACL_CATALOG", s.hashlib.sha256(raw).hexdigest()):
+            self.assertEqual(s.initial_acls(last, raw), {"viewer"})
+            for bad, data in [(last, raw.replace(b"Local/", b"Roaming/")),
+                              (last | {"approved": []}, raw),
+                              (last | {"catalog": catalog(rule("viewer", "2"))}, raw)]:
+                with self.assertRaises(RuntimeError):
+                    s.initial_acls(bad, data)
+
+
     def test_wps_inventory_never_enters_legacy_feeds_or_approvals(self):
         office = {"id":"wps-office", "label":"WPS Office (Kingsoft)",
                   "names":["WPS Office", "Kingsoft Office"], "source":"https://www.wps.com/about-us/"}

@@ -5,5 +5,8 @@
     "WPS Office",
     "Kingsoft Office"
   ],
+  "harden": [
+    "Local/Kingsoft/WPS Office"
+  ],
   "source": "https://www.wps.com/about-us/"
 }

@@ -59,13 +59,15 @@
       "pattern": "^[^/]+$"
     },
     "harden": {
-      "description": "Optional approved reinstall protection under AppData. Each leaf must match an entry in folders and the product ID. The Rust validator checks those relationships and excludes shared directories.",
+      "description": "Optional approved reinstall protection under AppData. Each leaf must match a folder and the product ID, except the fixed WPS Office path. The Rust validator checks those relationships and excludes shared directories.",
       "type": "array",
       "maxItems": 3,
       "uniqueItems": true,
       "items": {
-        "$ref": "#/$defs/path",
-        "pattern": "^(?:Local/(?:Programs/)?|Roaming/)[A-Za-z0-9][A-Za-z0-9 _-]{2,62}[A-Za-z0-9]$"
+        "anyOf": [
+          { "$ref": "#/$defs/path", "pattern": "^(?:Local/(?:Programs/)?|Roaming/)[A-Za-z0-9][A-Za-z0-9 _-]{2,62}[A-Za-z0-9]$" },
+          { "const": "Local/Kingsoft/WPS Office" }
+        ]
       }
     },
     "authenticode": {
@@ -114,11 +116,11 @@
   },
   "allOf": [
     {
-      "if": { "required": ["harden"], "properties": { "harden": { "minItems": 1 } } },
+      "if": { "required": ["harden"], "properties": { "id": { "not": { "const": "wps-office" } }, "harden": { "minItems": 1 } } },
       "then": {
         "$ref": "#/$defs/hasHashes",
         "required": ["folders"],
-        "properties": { "folders": { "minItems": 1 }, "authenticode": false }
+        "properties": { "folders": { "minItems": 1 }, "authenticode": false, "harden": { "not": { "contains": { "const": "Local/Kingsoft/WPS Office" } } } }
       }
     },
     {
@@ -126,14 +128,14 @@
       "then": {
         "oneOf": [
           {
-            "required": ["names"],
+            "required": ["names", "harden"],
             "properties": {
               "id": { "const": "wps-office" },
               "label": { "const": "WPS Office (Kingsoft)" },
               "names": { "const": ["WPS Office", "Kingsoft Office"] },
               "authenticode": false, "hashFilename": false,
               "folders": { "maxItems": 0 }, "markers": { "maxItems": 0 },
-              "hashes": { "maxItems": 0 }, "harden": { "maxItems": 0 }
+              "hashes": { "maxItems": 0 }, "harden": { "const": ["Local/Kingsoft/WPS Office"] }
             }
           },
           {

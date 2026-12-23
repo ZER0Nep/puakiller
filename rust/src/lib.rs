@@ -26,6 +26,10 @@ mod wps;
 mod wps_access;
 #[cfg(windows)]
 mod wps_msi;
+#[cfg(windows)]
+mod wps_profile;
+#[cfg(windows)]
+mod wps_version;
 
 /// Only the online binary opts in to fetching rules from GitHub.
 pub enum Edition {

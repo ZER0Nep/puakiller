@@ -36,13 +36,19 @@ fn main() {
                 && item.metadata().unwrap().len() <= 32768,
             "invalid library entry {path:?}"
         );
-        let rule: Rule = serde_json::from_slice(&fs::read(&path).unwrap())
+        let mut rule: Rule = serde_json::from_slice(&fs::read(&path).unwrap())
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         assert_eq!(
             path.file_stem().unwrap().to_str(),
             Some(rule.id.as_str()),
             "mismatched id in {path:?}"
         );
+        // Source entries show every protection path. The v3 wire format
+        // reserves WPS for inventory, so bind its fixed target at build time.
+        if rule.id == "wps-office" {
+            assert_eq!(rule.harden, [library::WPS_TARGET], "unexpected WPS ACL");
+            rule.harden.clear();
+        }
         rule.validate().unwrap_or_else(|e| panic!("{path:?}: {e}"));
         entries.push(rule);
     }

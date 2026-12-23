@@ -12,6 +12,8 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 The builder signs all feeds at the same sequence and publishes them in one commit. Clients from v2.1.5 use `library/signed-v3.json` with reviewed hardening paths and WPS Office inventory. v2.1.4 uses `library/signed-v2.json` without those additions. Older versions keep `library/signed.json`, which also omits Authenticode rules. All carry the same approved hashes.
 
+The v2.1.7 migration binds 15 approved paths to the 14 previously approved products. The signer checks the exact old and new entry trees, catalog digest and previous signed rules. Later edits need normal PR approval. The WPS path appears in its [source entry](../../library/entries/wps-office.json). The build checks that fixed path and omits it from the v3 feed for compatibility with earlier readers.
+
 <details>
 <summary>Operator checks</summary>
 

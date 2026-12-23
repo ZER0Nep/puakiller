@@ -20,5 +20,8 @@
   "hashes": [
     "be2a29b717564c78912fe6caab8a0d2f9484ef705fc23ca165550f522436a9fe"
   ],
+  "harden": [
+    "Local/Web Companion"
+  ],
   "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L302"
 }

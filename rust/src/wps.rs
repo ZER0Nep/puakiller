@@ -1,5 +1,6 @@
 //! Built-in workstation policy. No package commands or arguments come from
 //! the catalog. Only a separate, verified HKLM registration can uninstall.
+//! Classic per-profile editors are handled independently in wps_profile.
 use crate::{authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi};
 use std::{
     fs::{self, File},
@@ -26,7 +27,7 @@ const SIGNERS: &[&str] = &[
     "Beijing Kingsoft Office Software, Inc.",
 ];
 
-fn version(value: &str) -> bool {
+pub(crate) fn version(value: &str) -> bool {
     let mut parts = value.split('.');
     (0..4).all(|_| {
         parts
@@ -75,7 +76,9 @@ fn quiet_target(roots: &[PathBuf], release: &str, quiet: &str) -> Option<(PathBu
     None
 }
 
-fn editors_closed() -> io::Result<()> {
+pub(crate) const EDITORS: [&str; 4] = ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe"];
+
+pub(crate) fn editors_closed() -> io::Result<()> {
     // Never force-close editors to remove an installation.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(io::Error::other)?;
@@ -98,10 +101,7 @@ fn editors_closed() -> io::Result<()> {
                 .position(|&n| n == 0)
                 .unwrap_or(item.szExeFile.len());
             let name = String::from_utf16_lossy(&item.szExeFile[..len]);
-            if ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe"]
-                .iter()
-                .any(|n| name.eq_ignore_ascii_case(n))
-            {
+            if EDITORS.iter().any(|n| name.eq_ignore_ascii_case(n)) {
                 break Err(io::Error::other("WPS editor open, preserving unsaved work"));
             }
             next = Process32NextW(snapshot, &mut item);
@@ -109,6 +109,15 @@ fn editors_closed() -> io::Result<()> {
         let _ = CloseHandle(snapshot);
         result
     }
+}
+
+pub(crate) fn verify_signer(file: &File, path: &std::path::Path) -> io::Result<()> {
+    for signer in SIGNERS {
+        if authenticode::matches_publisher(file, path, signer)? {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other("Unexpected WPS Office signer"))
 }
 
 fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String> {
@@ -138,16 +147,7 @@ fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str) -> io::Result<String
     scan::check_path(&exe)?;
     scan::verify_location(&file, &exe)?;
     wps_access::require_admin_control(&file)?;
-    let mut verified = false;
-    for signer in SIGNERS {
-        if authenticode::matches_publisher(&file, &exe, signer)? {
-            verified = true;
-            break;
-        }
-    }
-    if !verified {
-        return Err(io::Error::other("Unexpected WPS uninstaller signer"));
-    }
+    verify_signer(&file, &exe)?;
     let mut child = Command::new(&exe)
         .arg("/S")
         .current_dir(utility)

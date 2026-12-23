@@ -182,9 +182,12 @@ def publish(head, entries, version, out):
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
                 "Other matches, including Authenticode-only detections, are logged for review. "
                 "\n\n**SYSTEM policy** attempts silent removal of verified machine-wide WPS Office "
-                "installations. After cleanup, approved AppData paths including the WPS Office "
-                "install folder are protected across all validated profiles, even on a clean scan. "
-                "Existing folders are left alone.\n\n"+marker
+                "installations. For classic per-user Kingsoft WPS, SYSTEM permanently removes only "
+                "verified editor EXEs across local profiles, even when signed out. This is partial "
+                "cleanup. Settings, registration and updaters may remain. Store apps are excluded. "
+                "SYSTEM protects missing, approved AppData folders across all validated profiles. "
+                "Existing folder permissions stay unchanged. [ACL rules](https://github.com/TOTH-INC/puakiller/"
+                "tree/"+tag+"/library#reinstall-protection-acls)\n\n"+marker
         })
     rid = release["id"]
     require(release["draft"] and isinstance(rid,int),"expected draft")

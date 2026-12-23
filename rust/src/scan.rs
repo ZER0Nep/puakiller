@@ -216,7 +216,7 @@ fn parse_hash(s: &str) -> Hash {
     hash
 }
 
-fn open_binary(path: &Path, stable: bool) -> io::Result<(File, u64)> {
+pub(crate) fn open_binary(path: &Path, stable: bool) -> io::Result<(File, u64)> {
     #[cfg(not(windows))]
     check_path(path)?;
     let mut options = fs::OpenOptions::new();
@@ -298,10 +298,15 @@ fn read_binary(f: &mut File, size: u64, need_hash: bool) -> io::Result<Option<(H
 enum Evidence {
     Installed,
     Advisory,
-    Authenticode { publisher: String, hash: String },
+    Authenticode {
+        publisher: String,
+        hash: String,
+    },
     UnapprovedHash,
     Leftover(String),
     Installer(String),
+    #[cfg(windows)]
+    WpsEditor(String),
 }
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -311,6 +316,20 @@ pub struct Hit {
     evidence: Evidence,
 }
 impl Hit {
+    #[cfg(windows)]
+    pub(crate) fn verified_editor(editor: crate::wps_profile::VerifiedEditor) -> Self {
+        let (path, hash) = editor.into_parts();
+        Self {
+            product_id: "wps-office".into(),
+            label: "WPS Office (Kingsoft)".into(),
+            path,
+            evidence: Evidence::WpsEditor(hash),
+        }
+    }
+    #[cfg(windows)]
+    pub(crate) fn is_editor(&self) -> bool {
+        matches!(self.evidence, Evidence::WpsEditor(_))
+    }
     pub fn registered(rule: &Rule) -> Self {
         Self {
             product_id: rule.id.clone(),
@@ -337,11 +356,15 @@ impl Hit {
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
             Evidence::Installer(_) => "Installer executable matched SHA-256",
+            #[cfg(windows)]
+            Evidence::WpsEditor(_) => "per-user editor | Authenticode and product verified",
         }
         .into()
     }
     pub fn candidate(&self) -> Option<(&Path, &str)> {
         match &self.evidence {
+            #[cfg(windows)]
+            Evidence::WpsEditor(hash) => Some((&self.path, hash)),
             Evidence::Leftover(hash) | Evidence::Installer(hash) => Some((&self.path, hash)),
             _ => None,
         }
@@ -864,7 +887,7 @@ mod tests {
         assert!(Hit::installed("OneLaunch").candidate().is_none());
     }
     #[test]
-    fn kingsoft_office_is_registration_only() {
+    fn kingsoft_inventory_never_grants_file_deletion() {
         let active = rules();
         let index = Index::new(&active);
         for name in ["WPS Office", "kingsoft office"] {
@@ -1015,7 +1038,8 @@ mod tests {
     }
     #[test]
     fn previous_hash_approval_never_grants_new_hardening() {
-        let r = rules().into_iter().find(|r| r.id == "one-launch").unwrap();
+        let mut r = rules().into_iter().find(|r| r.id == "one-launch").unwrap();
+        r.harden.clear();
         let mut changed = r.clone();
         changed.harden = vec!["Local/OneLaunch".into()];
         let active = [changed.clone()];

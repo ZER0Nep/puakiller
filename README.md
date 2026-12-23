@@ -13,7 +13,7 @@ You clicked **Next** six times without reading. Read this bit, genius.
 
 **Cleanup starts on launch and permanently deletes confirmed PUA executables.** Name matches alone get logged.
 
-**Running as SYSTEM?** From v2.1.6 both builds can uninstall verified machine-wide WPS Office installations. They then [protect approved AppData paths](rust/README.md) across all local profiles, even on a clean scan.
+**Running as SYSTEM?** Both builds can uninstall verified machine-wide WPS Office. From v2.1.7 they also permanently delete verified classic WPS editor EXEs from user profiles, leaving the rest of each per-user install in place. They then [protect missing AppData folders](library/README.md#reinstall-protection-acls) across local profiles.
 
 From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Windows x64 downloads. Check `SHA256SUMS.txt` before running either.
 

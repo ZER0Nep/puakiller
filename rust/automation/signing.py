@@ -1,4 +1,5 @@
 """Sign validated detection data and the exact subset reviewed for deletion."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -170,6 +171,25 @@ def persist(path, value):
         os.close(fd)
 
 
+# Operator-approved v2.1.7 migration. Only this tree pair, catalog digest
+# and release qualify. Keep the existing deletion scopes byte-for-byte.
+# Subsequent edits, including edits to these same paths, use PR reviews.
+ACL_SOURCE = "62f8a15e1503d4b49aba459b423123c74ae300d3"
+ACL_TARGET = "5d7fed843536d4b3372a56839f2b9d4ecbab20b6"
+ACL_CATALOG = "0b862e90a66bc48a95435f63a436627e4cbe3c043ce7de7fb253206e0adf8145"
+
+
+def initial_acls(last, raw):
+    require(hashlib.sha256(raw).hexdigest() == ACL_CATALOG, "unexpected ACL snapshot")
+    catalog = json.loads(raw)
+    protected = {e["id"] for e in catalog["entries"] if e.get("harden")}
+    require(protected == set(last["approved"]), "changed approved products")
+    for e in catalog["entries"]:
+        e.pop("harden", None)
+    require(catalog == last["catalog"], "ACL migration changed detection or deletion rules")
+    return protected
+
+
 def prepare(path, cfg, state, head, entries, raw, git, api, remote):
     # raw is the output of the tested, pinned, offline Rust validator. Renewal
     # takes only locally authenticated data, never a remote generated file.
@@ -209,7 +229,11 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
             current = {e["id"]: e for e in catalog["entries"]}
             carried = [e["id"] for e in last["catalog"]["entries"] if e["id"] in last["approved"]
                        and e["id"] in current and same_scope(current[e["id"]], e)]
-            allowed = reviewed(git, api, remote, parent, head, catalog, carried)
+            if (state.get("release") == "2.1.6" and state.get("next_patch") == 7
+                    and state["entries"] == saved["entries"] == ACL_SOURCE and entries == ACL_TARGET):
+                allowed = initial_acls(last, raw)
+            else:
+                allowed = reviewed(git, api, remote, parent, head, catalog, carried)
     public_data = (compact(catalog) + "\n").encode()
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
     missing = [v for v, key in FORMATS.items() if key not in record]

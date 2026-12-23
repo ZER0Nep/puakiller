@@ -23,5 +23,8 @@
     "586c280401be7199928a8893039b23091e95848bbcb41a6df109a32f812927fe",
     "a41750524e50de95da2142d490fed187d5621e92f7f733f9eedc723163481c4a"
   ],
+  "harden": [
+    "Local/Programs/PDF Spark"
+  ],
   "source": "https://github.com/ZER0Nep/puakiller/blob/25f5592a3277aba37b3c134f8074bcbd7c8fe3f5/PUAKILLER-LOCAL.ps1#L287"
 }

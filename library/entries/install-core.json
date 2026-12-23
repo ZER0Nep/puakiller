@@ -16,5 +16,8 @@
     "1603cb16b80b16c897417a62c43becfe3bcedbe07022413bb68f86c57e6d4171",
     "cf33aacbf2b62493c13108b0e4853a65ca0185cd6a65a7bd5b6e5a13ea4497e6"
   ],
+  "harden": [
+    "Local/InstallCore"
+  ],
   "source": "https://www.enigmasoftware.com/installcore-removal/"
 }
