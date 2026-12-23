@@ -186,6 +186,9 @@ def publish(head, entries, version, out):
                 "From v2.1.8, [Installed Apps rules](https://github.com/TOTH-INC/puakiller/tree/"+tag+
                 "/library#match-app-names) support aliases, full-name regex and exact per-rule exclusions. "
                 "These matches are for review only. Update the EXE once to use the new rule format.\n\n"
+                "**A normal launch automatically attempts to uninstall classic WPS Office for the current user.** "
+                "Close WPS first. This requires a non-elevated owner and a verified quiet uninstaller. "
+                "Both EXEs run without arguments. "
                 "Running either build permanently removes eligible EXEs with approved SHA-256 matches. "
                 "New removeIf conditions can further restrict approved file removals. "
                 "Defender PUA alerts are historical findings for review only. "
@@ -194,8 +197,7 @@ def publish(head, entries, version, out):
                 "verified editor EXEs across local profiles, even when signed out. This is partial "
                 "cleanup. Settings, registration and updaters may remain. Store apps are excluded. "
                 "SYSTEM also permanently removes approved WPS installers in profile Downloads trees "
-                "after matching size, SHA-256 and Authenticode. Run either EXE with `--uninstall-wps` "
-                "as the non-elevated owner for a verified current-user quiet uninstall. "
+                "after matching size, SHA-256 and Authenticode. "
                 "SYSTEM protects missing, approved AppData folders across all validated profiles. "
                 "Existing folder permissions stay unchanged. [ACL rules](https://github.com/TOTH-INC/puakiller/"
                 "tree/"+tag+"/library#reinstall-protection-acls)\n\n"+marker

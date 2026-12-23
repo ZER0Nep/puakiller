@@ -65,8 +65,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop=ALL --secur
 
 ## Current-user WPS uninstall
 
-From v2.1.10, run `puakiller-l.exe --uninstall-wps` or `puakiller-o.exe --uninstall-wps` as the profile owner without elevation. This mode only attempts a registered classic WPS uninstall. The online build needs a verified feed. Close all WPS editors first.
+From v2.1.11, both EXEs automatically attempt to uninstall classic WPS Office during normal cleanup when launched as the non-elevated profile owner. Close WPS first. The online build needs a verified feed. A failed uninstall is logged and the rest of the scan continues.
 
 The registered quiet command must match the signed WPS uninstaller in that user’s Local AppData version folder with the exact `/S` switch. Success requires a zero exit code and disappearance of both the version directory and registration. Settings can remain. For unsupported packages, use [Windows Installed apps](https://www.wps.com/blog/how-to-uninstall-wps-office/).
 
-SYSTEM never launches an AppData uninstaller or changes identities. It retains partial editor cleanup and also removes [approved installer builds](../library/README.md#kingsoft-and-wps-office) under Downloads. To perform the vendor uninstall, deploy the owner command in user context before the SYSTEM cleanup.
+SYSTEM never launches an AppData uninstaller or changes identities. It retains partial editor cleanup and also removes [approved installer builds](../library/README.md#kingsoft-and-wps-office) under Downloads. For a managed rollout, deploy the same EXE with no arguments in each owner’s user context before SYSTEM cleanup. Signed-out accounts need their own user-context run when they sign in.

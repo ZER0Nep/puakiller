@@ -30,7 +30,7 @@ fn registrations(
     hive: &str,
     index: &Index<'_>,
     report: &mut Report,
-    machine_wps: bool,
+    handled_by_uninstaller: bool,
 ) {
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
@@ -64,8 +64,8 @@ fn registrations(
                 continue;
             };
             let office = crate::wps::office_name(&name);
-            if office && machine_wps {
-                // Machine policy reports the actual outcome separately.
+            if office && handled_by_uninstaller {
+                // The vendor uninstall path logs its own results.
                 continue;
             }
             if let Some(hit) = index.registration(if office { "WPS Office" } else { &name })
@@ -74,7 +74,7 @@ fn registrations(
                 if office && hive != "HKLM" {
                     report
                         .notes
-                        .push("WPS | registration retained | run --uninstall-wps as this user for vendor uninstall".into());
+                        .push("WPS | registration retained | vendor uninstall needs a trusted run as the non-elevated owner".into());
                 }
                 report.hits.push(hit);
             }
@@ -327,16 +327,35 @@ enum CatalogSource {
     GitHub(crate::update::Update),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WpsPolicy {
+    Review,
+    Machine,
+    CurrentUser,
+}
+
+fn wps_policy(
+    system: bool,
+    trusted: bool,
+    listed: bool,
+    owner: impl FnOnce() -> bool,
+) -> WpsPolicy {
+    if !trusted || !listed {
+        WpsPolicy::Review
+    } else if system {
+        WpsPolicy::Machine
+    } else if owner() {
+        WpsPolicy::CurrentUser
+    } else {
+        WpsPolicy::Review
+    }
+}
+
 pub fn run(edition: crate::Edition) -> io::Result<u8> {
-    let mut args = std::env::args_os().skip(1);
-    let owner = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(arg), None) if arg == "--uninstall-wps" => {
-            session::require_standard_user()?;
-            true
-        }
-        _ => return Err(io::Error::other("Expected no arguments or --uninstall-wps")),
-    };
+    // Refuse stale command lines rather than silently expanding them to a full scan.
+    if std::env::args_os().len() != 1 {
+        return Err(io::Error::other("Launch the EXE without arguments"));
+    }
     let catalog_for_run = match edition {
         crate::Edition::Offline => CatalogSource::Embedded,
         #[cfg(feature = "online")]
@@ -396,16 +415,9 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     let trusted = checkpoint.get().is_some() || offline;
     #[cfg(not(feature = "online"))]
     let trusted = true;
-    if owner {
-        if trusted && index.wps_inventory() {
-            crate::wps::uninstall_current(&mut log, &base)?;
-        } else {
-            log.uninstall_result(Err(io::Error::other(
-                "WPS policy unavailable or feed untrusted",
-            )))?;
-        }
-        return log.finish(index.rule_count(), 1, 0);
-    }
+    let policy = wps_policy(system, trusted, index.wps_inventory(), || {
+        session::require_standard_user().is_ok()
+    });
     let mut report = Report::default();
     let mut machine_roots = Vec::new();
     for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {
@@ -420,7 +432,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &mut report,
         scan::program_files(&index, &machine_roots, workers),
     );
-    let wps = system && trusted && index.wps_inventory();
+    let wps = policy == WpsPolicy::Machine;
     registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
         "HKLM",
@@ -438,12 +450,17 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         return all_profiles(log, &index, profiles, wps);
     }
     report.scope = "current profile".into();
+    let owner = policy == WpsPolicy::CurrentUser;
+    // A failed WPS uninstall must not prevent the rest of the profile scan.
+    if owner && let Err(e) = crate::wps::uninstall_current(&mut log, &base) {
+        log.uninstall_result(Err(e))?;
+    }
     registrations(
         &RegKey::predef(HKEY_CURRENT_USER),
         "HKCU",
         &index,
         &mut report,
-        false,
+        owner,
     );
     let mut roots = vec![base.join("Programs"), base];
     if let Some(roaming) = known(&FOLDERID_RoamingAppData) {
@@ -466,6 +483,23 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn default_wps_policy_respects_identity_and_feed_trust() {
+        use WpsPolicy::*;
+        assert_eq!(wps_policy(false, true, true, || true), CurrentUser);
+        assert_eq!(wps_policy(false, true, true, || false), Review);
+        assert_eq!(
+            wps_policy(true, true, true, || panic!(
+                "SYSTEM must never select an owner"
+            )),
+            Machine
+        );
+        for system in [false, true] {
+            assert_eq!(wps_policy(system, false, true, || panic!()), Review);
+            assert_eq!(wps_policy(system, true, false, || panic!()), Review);
+        }
+    }
 
     #[test]
     fn only_interactive_profile_sids() {

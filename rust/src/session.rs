@@ -91,7 +91,7 @@ pub(crate) fn require_standard_user() -> io::Result<()> {
     .map_err(io::Error::other)?;
     if id == 0 || system()? {
         return Err(io::Error::other(
-            "Run --uninstall-wps in the profile owner's desktop session",
+            "Per-user WPS uninstall requires the profile owner's desktop session",
         ));
     }
     let mut handle = HANDLE::default();
