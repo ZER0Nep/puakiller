@@ -22,4 +22,4 @@ From v2.1.0, each [release](rust/automation/README.md) includes two unsigned Win
 - **`puakiller-l.exe`** works offline with bundled rules. [Source](puakiller-l.rs)
 - **`puakiller-o.exe`** v2.1.1+ checks signed rules each time you run it. If the check fails, it only reports detections. [Source](puakiller-o.rs)
 
-Update once to **v2.1.8** for [aliases, regex and exclusions](library/README.md#match-app-names). These rules only report matches.
+Adding a PUA? [Edit one JSON file](library/README.md). From v2.1.12 both releases use the same reviewed rules at publication. Download the newest offline EXE for updates.

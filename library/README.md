@@ -2,6 +2,8 @@
 
 Installed a PC cleaner that needs a PC cleaner? Give us its name.
 
+For supported rules, edit **one JSON file**. Leave `rust/`, the generated catalog and signed feeds alone.
+
 1. Find it in [entries](entries/) or create `product-name.json`. Match the `id` to the filename without `.json`.
 2. Copy the example. Replace the details with exact names from **Settings → Apps → Installed apps** and a public HTTPS source.
 3. Open a pull request. Keep your EXEs and private logs to yourself.
@@ -15,13 +17,21 @@ Installed a PC cleaner that needs a PC cleaner? Give us its name.
 }
 ```
 
-Names only flag apps. For online removal, include the exact EXE SHA-256 and a [complete rule](schema.json). `ZER0Nep` must **Approve** the final commit of your PR before merging. Changed something? Get it reviewed again.
+Names only flag apps. For a file removal rule, copy [OneBrowser](entries/one-browser.json), replace every product-specific field and include the exact EXE SHA-256, source and scope. Drop any optional fields you cannot verify. [Schema](schema.json)
+
+### How a rule goes live
+
+1. A contributor opens a PR. For removal or ACLs, `ZER0Nep` must **Approve** the final commit before merge. Edit it again and it needs another review.
+2. On merge, the publisher validates the entries and signs the reviewed rules. Unapproved additions remain detection only.
+3. `puakiller-o.exe` checks the signed library on its next run. From v2.1.12 the publisher embeds the same approved rules in `puakiller-l.exe` at release time. Download the new offline EXE to pick up changes.
+
+Both builds run without arguments. JSON can use the checks below. It cannot run commands, supply uninstallers or override built-in safeguards.
 
 For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) with a new ID and label. Set `authenticode.filename` to the exact EXE name and `authenticode.publisher` to the signing certificate's common name (CN). Set your own product folders or omit them. Leave out `names`, `markers`, `hashes` and `hashFilename`. Windows checks trust using its local cache. Update older EXEs once to support these rules.
 
-## JSON rules in the v2.1.8
+## Supported JSON rules
 
-Put one JSON file per rule in [entries](entries/). The engine accepts data only. It rejects scripts and unknown fields. Both editions need the new engine once. The online edition also needs the v4 feed.
+Put one JSON file per rule in [entries](entries/). The engine accepts data only. It rejects scripts and unknown fields.
 
 ### Match app names
 
@@ -96,10 +106,17 @@ To propose a new build, include its official download URL and evidence for all t
    ```
 
 2. List up to three real install paths relative to AppData. Use `Local/AppName`, `Local/Programs/AppName` or `Roaming/AppName`. The last folder must appear in `folders` and match the product ID ignoring case, spaces, hyphens and underscores. No wildcards, shared folders or drive letters.
-3. Get `ZER0Nep` to approve the exact final commit before merge. The online build needs the signed approval. Offline builds also need the exact rule in [approved.json](../rust/approved.json) and a rebuild.
+3. Get `ZER0Nep` to approve the exact final commit before merge. The publisher handles both editions. You do not need to edit a second approval list.
 
 SYSTEM creates **missing folders only** across registered local profiles. Check `ACL CREATED`, `ACL UNCHANGED` or `ACL FAILED` in the log. Existing permissions stay intact. Removing a rule leaves earlier folders in place.
 
 [WPS Office](entries/wps-office.json) is a built-in exception. Its only allowed target is `Local/Kingsoft/WPS Office`. Never block the shared Kingsoft folder. [How protection works](../rust/README.md)
 
 [JSON schema](schema.json) · [Full example](entries/one-browser.json)
+
+<details>
+<summary>How the offline release is built</summary>
+
+For official releases starting with v2.1.12, the publisher verifies its signed v5 snapshot against the tested catalog. It selects the complete entries whose IDs are in `approved`, in catalog order. It writes that subset to `rust/approved.json` in a temporary build directory only, rebuilds and retests when it differs, then checks the exact approval bytes in the offline EXE before publishing. The repository copy remains a historical baseline for local builds. The signed snapshot is [signed-v5.json](signed-v5.json) in each release tag.
+
+</details>
