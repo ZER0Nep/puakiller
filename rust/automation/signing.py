@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from reviews import approved_by_owner
 
 FORMAT = "puakiller-library-v1"
+FORMAT_V2 = "puakiller-library-v2"
 DAY = 86400
 LIFETIME = 30 * DAY
 REFRESH = 14 * DAY
@@ -34,10 +35,23 @@ def credential(public_hex):
     return key
 
 
-def encode(private, catalog, approved, sequence, now):
-    ids = {e["id"] for e in catalog["entries"] if e.get("hashes")}
+def legacy_catalog(catalog):
+    # Older readers reject unknown fields. Omit the entire detection rule,
+    # never just its Authenticode requirement.
+    entries = [e for e in catalog["entries"] if "authenticode" not in e]
+    require(entries, "empty legacy catalog")
+    return {**catalog, "entries": entries}
+
+
+def encode(private, catalog, approved, sequence, now, version=FORMAT):
+    require(version in (FORMAT, FORMAT_V2), "unknown catalog format")
+    for rule in catalog["entries"]:
+        if "authenticode" in rule:
+            require(version == FORMAT_V2 and isinstance(rule["authenticode"], dict)
+                    and not rule.get("hashes"), "invalid detection-only Authenticode rule")
+    ids = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
     require(set(approved) <= ids, "cannot approve a missing or hashless product")
-    payload = compact({"format": FORMAT, "sequence": sequence, "issued": now,
+    payload = compact({"format": version, "sequence": sequence, "issued": now,
                        "expires": now + LIFETIME, "catalog": catalog, "approved": sorted(approved)})
     signature = private.sign(payload.encode())
     private.public_key().verify(signature, payload.encode())
@@ -50,11 +64,21 @@ def previous(path, public_hex):
     if not path.exists():
         return None
     record = json.loads(path.read_bytes())
-    envelope = json.loads(record["envelope"])
     public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_hex))
-    public.verify(bytes.fromhex(envelope["signature"]), envelope["payload"].encode())
-    data = json.loads(envelope["payload"])
-    require(data["format"] == FORMAT and data["sequence"] > 0, "invalid saved catalog")
+
+    def verified(key, version):
+        envelope = json.loads(record[key])
+        public.verify(bytes.fromhex(envelope["signature"]), envelope["payload"].encode())
+        data = json.loads(envelope["payload"])
+        require(data["format"] == version and data["sequence"] > 0, "invalid saved catalog")
+        return data
+
+    legacy = verified("envelope", FORMAT)
+    if "envelope_v2" not in record:
+        return record, legacy
+    data = verified("envelope_v2", FORMAT_V2)
+    require(legacy == {**data, "format": FORMAT, "catalog": legacy_catalog(data["catalog"])},
+            "saved catalogs disagree")
     return record, data
 
 
@@ -64,7 +88,8 @@ def seed(catalog, baseline):
     result = set()
     for approved in baseline["entries"]:
         rule = rules.get(approved["id"])
-        require(rule and rule.get("hashes") and all(rule.get(k) == approved.get(k) for k in SCOPE),
+        require(rule and "authenticode" not in rule and rule.get("hashes")
+                and all(rule.get(k) == approved.get(k) for k in SCOPE),
                 "approval scope differs from the original release")
         result.add(rule["id"])
     return result
@@ -89,7 +114,7 @@ def reviewed(git, api, remote, parent, head, catalog, allowed):
     git("fetch", "--quiet", "--no-tags", "--depth=65", remote, head)
     history = git("rev-list", "--first-parent", "--max-count=65", head).decode().splitlines()
     current = blob_ids(git, head)
-    todo = {e["id"] for e in catalog["entries"] if e.get("hashes")}
+    todo = {e["id"] for e in catalog["entries"] if e.get("hashes") and "authenticode" not in e}
     require(todo <= current.keys(), "catalog has no matching source")
     approved = set()
     for commit, before in zip(history, history[1:]):
@@ -138,6 +163,8 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
         sequence = 1
     else:
         record, last = old
+        require(state.get("signed_format") != FORMAT_V2 or "envelope_v2" in record,
+                "missing v2 signing ledger")
         require(now + 300 >= last["issued"], "signing clock moved backwards")
         sequence = last["sequence"] + 1
         if entries == record["entries"]:
@@ -146,7 +173,14 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
                 require(catalog == json.loads(raw), "catalog changed without a source change")
             allowed = set(last["approved"])
             if now < last["issued"] + REFRESH:
-                return (compact(catalog) + "\n").encode(), record["envelope"].encode(), last["issued"]
+                # Upgrade a v1-only ledger without invalidating existing
+                # checkpoints. A retry of either feed reuses both signatures.
+                if "envelope_v2" not in record:
+                    record["envelope_v2"] = encode(credential(pub), catalog, allowed,
+                                                   last["sequence"], last["issued"], FORMAT_V2)
+                    persist(path, record)
+                return ((compact(catalog) + "\n").encode(), record["envelope"].encode(),
+                        record["envelope_v2"].encode(), last["issued"])
         else:
             require(raw is not None, "a library edit requires a validated build")
             catalog = json.loads(raw)
@@ -154,9 +188,11 @@ def prepare(path, cfg, state, head, entries, raw, git, api, remote):
             allowed = reviewed(git, api, remote, parent, head, catalog, last["approved"])
     public_data = (compact(catalog) + "\n").encode()
     require(raw is None or raw == public_data, "inconsistent catalog serialization")
-    envelope = encode(credential(pub), catalog, allowed, sequence, now)
+    private = credential(pub)
+    envelope_v2 = encode(private, catalog, allowed, sequence, now, FORMAT_V2)
+    envelope = encode(private, legacy_catalog(catalog), allowed, sequence, now)
     # Reserve the exact signed bytes before any network writes. Retries reuse
     # these bytes, even after a crash between the catalog and release steps.
-    persist(path, {"head": head, "entries": entries, "envelope": envelope})
+    persist(path, {"head": head, "entries": entries, "envelope": envelope, "envelope_v2": envelope_v2})
     print(f"Signed sequence {sequence}, {len(catalog['entries'])} rules, {len(allowed)} reviewed products.")
-    return public_data, envelope.encode(), now
+    return public_data, envelope.encode(), envelope_v2.encode(), now

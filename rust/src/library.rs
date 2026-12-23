@@ -5,6 +5,24 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Authenticode {
+    pub filename: String,
+    pub publisher: String,
+}
+
+fn signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Authenticode>, D::Error> {
+    use serde::de::Error;
+    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
+    if !raw.get().starts_with('{') {
+        return Err(D::Error::custom("authenticode must be an object"));
+    }
+    serde_json::from_str(raw.get())
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
@@ -23,6 +41,12 @@ pub struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub hash_filename: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "signature",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub authenticode: Option<Authenticode>,
     pub source: String,
 }
 
@@ -94,6 +118,47 @@ fn evidence(s: &str) -> bool {
 
 impl Rule {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if !evidence(&self.source) {
+            return Err("an HTTPS evidence URL is required");
+        }
+        if let Some(a) = &self.authenticode {
+            if !self.hashes.is_empty()
+                || self.hash_filename.is_some()
+                || !self.names.is_empty()
+                || !self.markers.is_empty()
+            {
+                return Err("authenticode rules are standalone detections only");
+            }
+            if !(2..=150).contains(&a.publisher.len())
+                || !a.publisher.as_bytes()[0].is_ascii_alphanumeric()
+                || a.publisher.ends_with(' ')
+                || !a
+                    .publisher
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b" ._()+,-&".contains(&c))
+            {
+                return Err("expected an exact publisher common name");
+            }
+        }
+        // Keep the PDF exceptions scoped to their original file and directory.
+        // Contributors can update the exact publisher in the signed data.
+        for (id, label, file) in [
+            ("pdf-prime", "PDFPrime", "PDFPrime.exe"),
+            ("manualz-pdf", "ManualzPDF", "ManualzPDF.exe"),
+        ] {
+            if self.id == id {
+                if self.label == label
+                    && self.folders == [label]
+                    && self
+                        .authenticode
+                        .as_ref()
+                        .is_some_and(|a| a.filename == file)
+                {
+                    return Ok(());
+                }
+                return Err("PDF rule requires its exact product, folder, executable and signer");
+            }
+        }
         if self.id.len() > 64
             || !self.id.split('-').all(|part| {
                 !part.is_empty()
@@ -107,9 +172,6 @@ impl Rule {
         }
         if !literal(&self.label) || !unique(&self.names, 32, literal) {
             return Err("unsafe or duplicate label or display name");
-        }
-        if !evidence(&self.source) {
-            return Err("an HTTPS evidence URL is required");
         }
         if !unique(&self.folders, 32, path)
             || !unique(&self.markers, 32, exe)
@@ -138,7 +200,11 @@ impl Rule {
         {
             return Err("PDFView requires filename-restricted hashes only");
         }
-        if self.names.is_empty() && self.markers.is_empty() && self.hashes.is_empty() {
+        if let Some(a) = &self.authenticode {
+            if a.filename.contains('/') || !exe(&a.filename) {
+                return Err("expected an exact executable filename");
+            }
+        } else if self.names.is_empty() && self.markers.is_empty() && self.hashes.is_empty() {
             return Err("entry has no detection evidence");
         }
         Ok(())
@@ -156,11 +222,17 @@ impl Library {
         let mut ids = HashSet::new();
         let mut hashes = HashSet::new();
         let mut names = HashMap::new();
+        let mut signed_filenames = HashSet::new();
         let mut pairs = 0usize;
         for r in &lib.entries {
             r.validate().map_err(|e| format!("{}: {e}", r.id))?;
             if !ids.insert(&r.id) {
                 return Err(format!("duplicate id {}", r.id));
+            }
+            if let Some(a) = &r.authenticode
+                && !signed_filenames.insert(a.filename.to_ascii_lowercase())
+            {
+                return Err(format!("{}: ambiguous authenticode filename", r.id));
             }
             if !r.hashes.iter().all(|h| hashes.insert(h)) {
                 return Err(format!("{}: duplicate hash across products", r.id));
@@ -179,5 +251,36 @@ impl Library {
             }
         }
         Ok(lib)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_pdf_rules_require_the_original_scope_and_signature() {
+        for entry in [
+            include_bytes!("../../library/entries/pdf-prime.json").as_slice(),
+            include_bytes!("../../library/entries/manualz-pdf.json").as_slice(),
+        ] {
+            let r: Rule = serde_json::from_slice(entry).unwrap();
+            r.validate().unwrap();
+            let mut changed = r.clone();
+            changed.authenticode.as_mut().unwrap().publisher = "Updated Publisher".to_owned();
+            changed.validate().unwrap();
+            changed.authenticode.as_mut().unwrap().publisher.push('*');
+            assert!(changed.validate().is_err());
+            let mut changed = r.clone();
+            changed.folders.push("Other".into());
+            assert!(changed.validate().is_err());
+            let mut changed = r.clone();
+            changed.hashes.push("b".repeat(64));
+            assert!(changed.validate().is_err());
+            let mut changed = r;
+            changed.authenticode = None;
+            changed.markers.push("other.exe".into());
+            assert!(changed.validate().is_err());
+        }
     }
 }

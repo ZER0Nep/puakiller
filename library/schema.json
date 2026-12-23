@@ -15,7 +15,7 @@
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
     },
     "label": {
-      "$ref": "#/$defs/literal",
+      "type": "string",
       "description": "Product name shown in the log"
     },
     "names": {
@@ -29,7 +29,6 @@
     "folders": {
       "description": "Product folders relative to the application roots checked by the scanner",
       "type": "array",
-      "items": { "$ref": "#/$defs/path" },
       "maxItems": 32,
       "uniqueItems": true,
       "default": []
@@ -60,6 +59,22 @@
       "$ref": "#/$defs/executable",
       "pattern": "^[^/]+$"
     },
+    "authenticode": {
+      "description": "Detection only. Require an exact EXE filename and the signer's certificate common name.",
+      "type": "object",
+      "required": ["filename", "publisher"],
+      "additionalProperties": false,
+      "properties": {
+        "filename": { "type": "string" },
+        "publisher": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 150,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._()+,&-]*[A-Za-z0-9._()+,&-]$",
+          "not": { "pattern": "[\\r\\n]" }
+        }
+      }
+    },
     "source": {
       "description": "Public HTTPS evidence for the product and its indicators",
       "type": "string",
@@ -71,6 +86,7 @@
     }
   },
   "anyOf": [
+    { "required": ["authenticode"] },
     { "required": ["names"], "properties": { "names": { "minItems": 1 } } },
     { "$ref": "#/$defs/hasHashes" },
     {
@@ -82,9 +98,47 @@
     }
   ],
   "dependentSchemas": {
+    "authenticode": {
+      "properties": { "names": {"maxItems": 0}, "markers": {"maxItems": 0}, "hashes": {"maxItems": 0}, "hashFilename": false }
+    },
     "hashFilename": { "$ref": "#/$defs/hasHashes" }
   },
   "allOf": [
+    {
+      "if": { "properties": { "id": { "enum": ["pdf-prime", "manualz-pdf"] } } },
+      "then": {
+        "required": ["folders", "authenticode"],
+        "oneOf": [
+          {
+            "properties": {
+              "id": { "const": "pdf-prime" },
+              "label": { "const": "PDFPrime" },
+              "folders": { "const": ["PDFPrime"] },
+              "authenticode": { "properties": { "filename": { "const": "PDFPrime.exe" } } }
+            }
+          },
+          {
+            "properties": {
+              "id": { "const": "manualz-pdf" },
+              "label": { "const": "ManualzPDF" },
+              "folders": { "const": ["ManualzPDF"] },
+              "authenticode": { "properties": { "filename": { "const": "ManualzPDF.exe" } } }
+            }
+          }
+        ]
+      },
+      "else": {
+        "properties": {
+          "label": { "$ref": "#/$defs/literal" },
+          "folders": { "items": { "$ref": "#/$defs/path" } },
+          "authenticode": {
+            "properties": {
+              "filename": { "$ref": "#/$defs/executable", "pattern": "^[^/]+$" }
+            }
+          }
+        }
+      }
+    },
     {
       "if": { "required": ["markers"], "properties": { "markers": { "minItems": 1 } } },
       "then": { "required": ["folders"], "properties": { "folders": { "minItems": 1 } } }

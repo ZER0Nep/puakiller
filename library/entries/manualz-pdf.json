@@ -1,0 +1,12 @@
+{
+  "id": "manualz-pdf",
+  "label": "ManualzPDF",
+  "folders": [
+    "ManualzPDF"
+  ],
+  "authenticode": {
+    "filename": "ManualzPDF.exe",
+    "publisher": "MARKET FUSION INNOVATIONS LLC"
+  },
+  "source": "https://unit42.paloaltonetworks.com/tracking-tampered-chef-clusters/"
+}

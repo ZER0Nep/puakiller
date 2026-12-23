@@ -118,7 +118,7 @@ mod signed {
             return Err("invalid payload");
         }
         let p: Payload<'_> = serde_json::from_slice(body).map_err(|_| "invalid payload")?;
-        if p.format != "puakiller-library-v1" || p.sequence == 0 {
+        if p.format != "puakiller-library-v2" || p.sequence == 0 {
             return Err("invalid format or sequence");
         }
         if p.issued > now.saturating_add(CLOCK_SKEW)
@@ -261,7 +261,7 @@ mod signed_tests {
     }
     fn payload(catalog: &Value) -> Value {
         json!({
-            "format":"puakiller-library-v1","sequence":42,
+            "format":"puakiller-library-v2","sequence":42,
             "issued":NOW-300,"expires":NOW+600,
             "catalog":catalog,"approved":[]
         })
@@ -295,6 +295,64 @@ mod signed_tests {
         assert!(approvals.is_empty());
         (lib, msg)
     }
+    #[test]
+    fn signed_catalog_can_add_a_signer_but_cannot_approve_it_for_deletion() {
+        let entry = json!({
+            "id":"example","label":"Example","source":"https://example.org/findings",
+            "authenticode":{"filename":"Viewer.exe","publisher":"Example & Co."}
+        });
+        let mut f = json!({"schema":1,"entries":[entry]});
+        let (live, msg) = feed(&f);
+        assert!(msg.contains("Ed25519 verified"));
+        assert_eq!(
+            live.entries[0].authenticode.as_ref().unwrap().publisher,
+            "Example & Co."
+        );
+        let mut p = payload(&f);
+        p["approved"] = json!(["example"]);
+        reject(wrap(&p.to_string()));
+        for (field, value) in [
+            ("hashes", json!(["a".repeat(64)])),
+            ("markers", json!(["Other.exe"])),
+            ("names", json!(["Example"])),
+            ("authenticode", json!(null)),
+            ("authenticode", json!(["Viewer.exe", "Example & Co."])),
+            (
+                "authenticode",
+                json!({"filename":"*.exe","publisher":"Example"}),
+            ),
+            (
+                "authenticode",
+                json!({"filename":"Viewer.exe","publisher":"Example*"}),
+            ),
+            (
+                "authenticode",
+                json!({"filename":"dir/Viewer.exe","publisher":"Example"}),
+            ),
+            (
+                "authenticode",
+                json!({"filename":"Viewer.exe","publisher":"Example","delete":true}),
+            ),
+            (
+                "authenticode",
+                json!({"filename":"Kingsoft.exe","publisher":"Example"}),
+            ),
+            (
+                "authenticode",
+                json!({"filename":"PDFPrime.exe","publisher":"Example"}),
+            ),
+        ] {
+            let mut bad = f.clone();
+            bad["entries"][0][field] = value;
+            reject(wrap(&payload(&bad).to_string()));
+        }
+        let mut dup = f["entries"][0].clone();
+        dup["id"] = json!("different");
+        dup["authenticode"]["filename"] = json!("VIEWER.EXE");
+        f["entries"].as_array_mut().unwrap().push(dup);
+        reject(wrap(&payload(&f).to_string()));
+    }
+
     #[test]
     fn complete_replacement_can_add_and_retire_rules() {
         let (live, msg) = feed(&sample());
@@ -396,6 +454,7 @@ mod signed_tests {
     fn reject_invalid_time_sequence_and_approvals_before_checkpoint() {
         for (field, value) in [
             ("format", json!("other")),
+            ("format", json!("puakiller-library-v1")),
             ("sequence", json!(0)),
             ("sequence", json!(-1)),
             ("issued", json!(NOW + 301)),
@@ -485,7 +544,7 @@ mod signed_tests {
     #[test]
     #[ignore = "verify a supplied production signed snapshot without scanning"]
     fn production_snapshot_without_scanning() {
-        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to production signed.json");
+        let path = std::env::var_os("PUA_SIGNED_FEED").expect("path to production signed-v2.json");
         let raw = std::fs::read(path).unwrap();
         let (_, _, msg) = online(Some(raw), |sequence, digest| {
             sequence > 0 && digest.len() == 64

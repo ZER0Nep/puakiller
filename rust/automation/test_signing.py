@@ -15,6 +15,9 @@ NOW = 1_800_000_000
 BASE, MERGE, HEAD, TIP = [c * 40 for c in "1234"]
 TREE, EDIT = "5" * 40, "6" * 40
 OLD, NEW, OTHER = [c * 40 for c in "abc"]
+PDF = {"id": "pdf-prime", "label": "PDFPrime", "folders": ["PDFPrime"],
+       "authenticode": {"filename": "PDFPrime.exe", "publisher": "MARKET FUSION INNOVATIONS LLC"},
+       "source": "https://unit42.paloaltonetworks.com/tracking-tampered-chef-clusters/"}
 
 
 def rule(name, digest="1"):
@@ -154,22 +157,73 @@ class SignedLedger(unittest.TestCase):
             with self.subTest(app=app), self.assertRaises(RuntimeError):
                 s.encode(self.key, catalog(rule("no-hash", None)), {app}, 9, NOW)
 
+    def test_authenticode_is_eligible_for_detection_only_in_v2(self):
+        for rule_, approvals, version in (
+                (PDF, set(), s.FORMAT), (PDF, {"pdf-prime"}, s.FORMAT_V2),
+                (PDF | {"hashes": ["1"*64]}, set(), s.FORMAT_V2),
+                (PDF | {"authenticode": None}, set(), s.FORMAT_V2)):
+            with self.subTest(rule=rule_, approvals=approvals, version=version), self.assertRaises(RuntimeError):
+                s.encode(self.key, catalog(rule_, rule("viewer")), approvals, 9, NOW, version)
+        with self.assertRaises(RuntimeError):
+            s.legacy_catalog(catalog(PDF))
+
     def test_refresh_clock_and_exact_replay(self):
         with self.assertRaises(RuntimeError):
             self.prepare(NOW - 301)
         self.assertEqual(s.REFRESH, 14*86400)
-        raw, data, issued = self.prepare(NOW + s.REFRESH - 1)
+        raw, data, v2, issued = self.prepare(NOW + s.REFRESH - 1)
         self.assertEqual((json.loads(raw), data, issued), (self.lib, self.envelope.encode(), NOW))
-        self.credential.assert_not_called()
-        _, renewed, issued = self.prepare(NOW + s.REFRESH)
+        self.assertEqual(v2, s.encode(self.key, self.lib, {"viewer"}, 8, NOW, s.FORMAT_V2).encode())
+        self.assertEqual(self.prepare(NOW + s.REFRESH - 1), (raw, data, v2, issued))
+        self.credential.assert_called_once_with(self.pub)
+        self.credential.reset_mock()
+        _, renewed, renewed_v2, issued = self.prepare(NOW + s.REFRESH)
         self.assertEqual(issued, NOW + s.REFRESH)
         self.assertNotEqual(data, renewed)
         record, payload = s.previous(self.path, self.pub)
         self.assertEqual((payload["sequence"], payload["approved"]), (9, ["viewer"]))
         self.assertEqual(payload["catalog"], self.lib)
         self.assertEqual(record["envelope"].encode(), renewed)
-        self.assertEqual(self.prepare(issued + 5)[1], renewed)
+        self.assertEqual(record["envelope_v2"].encode(), renewed_v2)
+        self.assertEqual(self.prepare(issued + 5)[1:3], (renewed, renewed_v2))
         self.credential.assert_called_once_with(self.pub)
+
+    def test_v1_to_v2_preserves_existing_approvals_and_exact_retry(self):
+        updated = catalog(PDF, *self.lib["entries"])
+        before = {"viewer": OLD, "reader": OTHER}
+        trees = history({HEAD: {**before, "pdf-prime": NEW}, BASE: before})
+        def git(command, *args):
+            if command == "show":
+                self.assertEqual(args, (HEAD + ":rust/catalog-key.hex",))
+                return self.pub.encode()
+            return trees(command, *args)
+        raw = (s.compact(updated) + "\n").encode()
+        with patch.object(s.time, "time", return_value=NOW + 1):
+            first = s.prepare(self.path, self.cfg, self.state, HEAD, EDIT, raw, git, self.fail, "fixture")
+        self.assertEqual(first, (
+            raw, s.encode(self.key, self.lib, {"viewer"}, 9, NOW + 1).encode(),
+            s.encode(self.key, updated, {"viewer"}, 9, NOW + 1, s.FORMAT_V2).encode(), NOW + 1))
+        self.assertEqual(self.prepare(NOW + 60, EDIT, updated), first)
+        self.credential.assert_called_once_with(self.pub)
+        renewed = self.prepare(NOW + 1 + s.REFRESH, EDIT)
+        self.assertEqual(renewed[0], raw)
+        self.assertEqual(json.loads(json.loads(renewed[1])["payload"])["catalog"], self.lib)
+        _, full = s.previous(self.path, self.pub)
+        self.assertEqual((full["sequence"], full["catalog"], full["approved"]), (10, updated, ["viewer"]))
+
+    def test_inconsistent_or_invalid_second_envelope_rejected(self):
+        for v2, error in ((s.encode(self.key, self.lib, set(), 8, NOW, s.FORMAT_V2), RuntimeError),
+                          (s.encode(self.key, self.lib, {"viewer"}, 9, NOW, s.FORMAT_V2), RuntimeError),
+                          (s.encode(Ed25519PrivateKey.generate(), self.lib, {"viewer"}, 8,
+                                    NOW, s.FORMAT_V2), InvalidSignature)):
+            self.path.write_text(json.dumps(self.record | {"envelope_v2": v2}))
+            with self.assertRaises(error):
+                self.prepare(NOW + 1)
+        self.path.write_text(json.dumps(self.record))
+        self.state["signed_format"] = s.FORMAT_V2
+        with self.assertRaises(RuntimeError):
+            self.prepare(NOW + 1)
+        self.credential.assert_not_called()
 
     def test_build_sign_and_retry_without_advancing_twice(self):
         updated = catalog(rule("viewer", "3"), rule("reader", "2"))

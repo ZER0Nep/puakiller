@@ -1,0 +1,12 @@
+{
+  "id": "pdf-prime",
+  "label": "PDFPrime",
+  "folders": [
+    "PDFPrime"
+  ],
+  "authenticode": {
+    "filename": "PDFPrime.exe",
+    "publisher": "MARKET FUSION INNOVATIONS LLC"
+  },
+  "source": "https://unit42.paloaltonetworks.com/tracking-tampered-chef-clusters/"
+}

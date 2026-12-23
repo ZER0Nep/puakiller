@@ -39,8 +39,10 @@ def build():
             sys.exit(f"Unexpected WinHTTP dependency in {name}")
         if "/TOTH-INC/puakiller/main/library/catalog.json".encode("utf-16le") in blob:
             sys.exit(f"Unexpected unsigned update URL in {name}")
-        if ("/TOTH-INC/puakiller/main/library/signed.json".encode("utf-16le") in blob) != (mode=="o"):
+        if ("/TOTH-INC/puakiller/main/library/signed-v2.json".encode("utf-16le") in blob) != (mode=="o"):
             sys.exit(f"Unexpected update URL in {name}")
+        if b"winverifytrust" not in imports:
+            sys.exit(f"Missing Authenticode verification in {name}")
         # Also require the signed-feed success marker and the pinned public
         # key. The online tests above exercise real signature verification.
         has_key = key in blob or bytes.fromhex(key.decode("ascii")) in blob

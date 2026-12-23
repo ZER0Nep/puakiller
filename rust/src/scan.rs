@@ -18,6 +18,7 @@ pub struct Index<'a> {
     active: &'a [Rule],
     reviewed: Vec<Rule>,
     names: HashMap<String, usize>,
+    signed_files: HashMap<String, usize>,
     hashes: HashMap<Hash, Vec<usize>>,
 }
 impl<'a> Index<'a> {
@@ -30,8 +31,12 @@ impl<'a> Index<'a> {
     }
     pub(crate) fn build(active: &'a [Rule], reviewed: Vec<Rule>) -> Self {
         let mut names = HashMap::new();
+        let mut signed_files = HashMap::new();
         let mut hashes = HashMap::<Hash, Vec<usize>>::new();
         for (i, rule) in active.iter().enumerate() {
+            if let Some(a) = &rule.authenticode {
+                signed_files.insert(a.filename.to_ascii_lowercase(), i);
+            }
             for name in &rule.names {
                 names.entry(name.to_ascii_lowercase()).or_insert(i);
             }
@@ -43,6 +48,7 @@ impl<'a> Index<'a> {
             active,
             reviewed,
             names,
+            signed_files,
             hashes,
         }
     }
@@ -53,6 +59,12 @@ impl<'a> Index<'a> {
     pub fn registered(&self, name: &str) -> Option<&'a Rule> {
         self.names
             .get(&name.trim().to_ascii_lowercase())
+            .map(|&i| &self.active[i])
+    }
+    fn signed_rule(&self, path: &Path) -> Option<&'a Rule> {
+        let filename = path.file_name()?.to_str()?;
+        self.signed_files
+            .get(&filename.to_ascii_lowercase())
             .map(|&i| &self.active[i])
     }
     fn approved(&self, rule: &Rule, path: &Path, hash: &str, folder: Option<&str>) -> bool {
@@ -190,7 +202,7 @@ fn parse_hash(s: &str) -> Hash {
     hash
 }
 
-fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
+fn open_binary(path: &Path, stable: bool) -> io::Result<(File, u64)> {
     #[cfg(not(windows))]
     check_path(path)?;
     let mut options = fs::OpenOptions::new();
@@ -202,8 +214,13 @@ fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
         };
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_SEQUENTIAL_SCAN.0);
+        if stable {
+            options.share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0);
+        }
     }
-    let mut f = options.open(path)?;
+    #[cfg(not(windows))]
+    let _ = stable;
+    let f = options.open(path)?;
     let meta = f.metadata()?;
     if let Some(reason) = redirect(&meta) {
         return Err(io::Error::other(reason));
@@ -213,7 +230,15 @@ fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
     }
     #[cfg(windows)]
     verify_location(&f, path)?;
-    let size = meta.len();
+    Ok((f, meta.len()))
+}
+
+fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
+    let (mut f, size) = open_binary(path, false)?;
+    read_binary(&mut f, size, need_hash)
+}
+
+fn read_binary(f: &mut File, size: u64, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a Windows PE executable");
     if size < 68 {
         return Err(invalid());
@@ -251,7 +276,7 @@ fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
         if !need_hash {
             return Ok(None);
         }
-        Ok(Some((hash_rest(&mut f, size, buf, prefix)?, size)))
+        Ok(Some((hash_rest(f, size, buf, prefix)?, size)))
     })
 }
 
@@ -259,6 +284,7 @@ fn binary(path: &Path, need_hash: bool) -> io::Result<Option<(Hash, u64)>> {
 enum Evidence {
     Installed,
     Advisory,
+    Authenticode { publisher: String, hash: String },
     UnapprovedHash,
     Leftover(String),
     Installer(String),
@@ -286,14 +312,19 @@ impl Hit {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> std::borrow::Cow<'static, str> {
         match &self.evidence {
+            Evidence::Authenticode { publisher, hash } => {
+                return format!("Authenticode verified | publisher={publisher} | SHA256={hash}")
+                    .into();
+            }
             Evidence::Installed => "Listed in Windows Installed apps",
             Evidence::Advisory => "App path only, review required",
             Evidence::UnapprovedHash => "Live indicator only, review required",
             Evidence::Leftover(_) => "AppData executable matched SHA-256",
             Evidence::Installer(_) => "Installer executable matched SHA-256",
         }
+        .into()
     }
     pub fn candidate(&self) -> Option<(&Path, &str)> {
         match &self.evidence {
@@ -326,6 +357,9 @@ fn skip(path: &Path, why: impl std::fmt::Display) -> String {
 fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
     let path = job.path.as_path();
     if let Some((rule, folder, marker)) = job.app {
+        if rule.authenticode.is_some() {
+            return signed_binary(index, rule, path, false, verify_publisher);
+        }
         let hashable = !rule.hashes.is_empty() && filename_matches(rule, path);
         let digest = binary(path, hashable)?;
         let mut bytes = 0;
@@ -352,6 +386,50 @@ fn inspect(index: &Index<'_>, job: &Job<'_>) -> Inspection {
         return Ok((hit, bytes));
     }
     installer(index, path)
+}
+
+#[cfg(windows)]
+use crate::authenticode::matches_publisher as verify_publisher;
+
+#[cfg(not(windows))]
+fn verify_publisher(_: &File, _: &Path, _: &str) -> io::Result<bool> {
+    Err(io::Error::other("Authenticode requires Windows"))
+}
+
+// Keep the same read-only file handle from PE validation through signature
+// verification. A matching publisher is evidence for review, never approval.
+fn signed_binary(
+    index: &Index<'_>,
+    rule: &Rule,
+    path: &Path,
+    installer: bool,
+    verify: impl FnOnce(&File, &Path, &str) -> io::Result<bool>,
+) -> Inspection {
+    let signer = rule.authenticode.as_ref().expect("indexed signature");
+    if !path
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case(&signer.filename))
+    {
+        return Ok((None, 0));
+    }
+    let (mut f, size) = open_binary(path, true)?;
+    let (digest, bytes) = read_binary(&mut f, size, true)?.expect("requested hash");
+    // A contributed filename must never mask an existing hash rule.
+    if installer && let Some(hit) = installer_hash(index, path, digest) {
+        return Ok((Some(hit), bytes));
+    }
+    f.rewind()?;
+    let matched = verify(&f, path, &signer.publisher)?;
+    let hit = matched.then(|| Hit {
+        product_id: rule.id.clone(),
+        label: rule.label.clone(),
+        path: path.to_owned(),
+        evidence: Evidence::Authenticode {
+            publisher: signer.publisher.clone(),
+            hash: hex_digest(digest),
+        },
+    });
+    Ok((hit, bytes))
 }
 
 // Path-only jobs keep the open file count bounded by the workers. Enumeration
@@ -398,13 +476,24 @@ pub fn folders(index: &Index<'_>, roots: &[PathBuf]) -> (Vec<Hit>, usize) {
 }
 
 pub fn folders_with_stats(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
-    discover(index, workers, |submit| visit_folders(index, roots, submit))
+    discover(index, workers, |submit| {
+        visit_folders(index, roots, false, submit)
+    })
+}
+
+// Machine-wide roots are reserved for exact signer detections. Ordinary
+// AppData hash rules must never gain scope in Program Files.
+pub fn program_files(index: &Index<'_>, roots: &[PathBuf], workers: usize) -> Results {
+    discover(index, workers, |submit| {
+        visit_folders(index, roots, true, submit)
+    })
 }
 
 // Only the rule's AppData subfolders and explicit marker paths are in scope.
 fn visit_folders<'a>(
     index: &Index<'a>,
     roots: &[PathBuf],
+    signed_only: bool,
     submit: &mut dyn FnMut(Job<'a>),
 ) -> Vec<String> {
     let mut notes = Vec::new();
@@ -414,7 +503,10 @@ fn visit_folders<'a>(
             continue;
         }
         for r in index.active {
-            if r.markers.is_empty() && r.hashes.is_empty() {
+            if signed_only && r.authenticode.is_none() {
+                continue;
+            }
+            if r.markers.is_empty() && r.hashes.is_empty() && r.authenticode.is_none() {
                 continue;
             }
             for folder in &r.folders {
@@ -436,7 +528,11 @@ fn visit_folders<'a>(
                     continue;
                 }
                 let mut markers = HashSet::new();
-                for name in &r.markers {
+                for name in r
+                    .markers
+                    .iter()
+                    .chain(r.authenticode.iter().map(|a| &a.filename))
+                {
                     let path = dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
                     match fs::symlink_metadata(&path) {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -511,10 +607,15 @@ fn exe(path: &Path) -> bool {
 }
 
 fn installer(index: &Index<'_>, path: &Path) -> Inspection {
+    if let Some(rule) = index.signed_rule(path) {
+        return signed_binary(index, rule, path, true, verify_publisher);
+    }
     let (digest, bytes) = binary(path, true)?.expect("requested hash");
-    let Some(ids) = index.hashes.get(&digest) else {
-        return Ok((None, bytes));
-    };
+    Ok((installer_hash(index, path, digest), bytes))
+}
+
+fn installer_hash(index: &Index<'_>, path: &Path, digest: Hash) -> Option<Hit> {
+    let ids = index.hashes.get(&digest)?;
     let hash = hex_digest(digest);
     let mut advisory = None;
     for &i in ids {
@@ -529,7 +630,7 @@ fn installer(index: &Index<'_>, path: &Path) -> Inspection {
                 path: path.to_owned(),
                 evidence: Evidence::Installer(hash),
             };
-            return Ok((Some(hit), bytes));
+            return Some(hit);
         }
         advisory = Some(Hit {
             product_id: rule.id.clone(),
@@ -538,7 +639,7 @@ fn installer(index: &Index<'_>, path: &Path) -> Inspection {
             evidence: Evidence::UnapprovedHash,
         });
     }
-    Ok((advisory, bytes))
+    advisory
 }
 
 #[cfg(test)]
@@ -785,6 +886,98 @@ mod tests {
             folders(&reviewed, roots).0[0].candidate(),
             Some((renamed.as_path(), hash.as_str()))
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn signed_files_require_exact_names_and_a_trusted_publisher_but_are_never_actions() {
+        let root = fixture("publishers");
+        let active = rules();
+        let index = Index::fixture(&active);
+        for label in ["PDFPrime", "ManualzPDF"] {
+            let path = root.join(format!("{}.EXE", label.to_lowercase()));
+            let rule = index.signed_rule(&path).unwrap();
+            assert_eq!(rule.label, label);
+            assert!(index.registered(label).is_none());
+            assert!(
+                index
+                    .signed_rule(&root.join(format!("{label}Setup.exe")))
+                    .is_none()
+            );
+            fs::write(&path, fake_pe()).unwrap();
+            let (hit, n) = signed_binary(&index, rule, &path, true, |file, p, publisher| {
+                assert_eq!(p, path);
+                assert_eq!(publisher, rule.authenticode.as_ref().unwrap().publisher);
+                let mut handle = file;
+                assert_eq!(handle.stream_position().unwrap(), 0);
+                Ok(true)
+            })
+            .unwrap();
+            assert_eq!(n, 68);
+            let hit = hit.unwrap();
+            assert!(hit.candidate().is_none());
+            assert!(
+                hit.kind()
+                    .contains(&file_digest(File::open(&path).unwrap()).unwrap())
+            );
+            assert!(
+                signed_binary(&index, rule, &path, true, |_, _, _| Ok(false))
+                    .unwrap()
+                    .0
+                    .is_none()
+            );
+            assert!(
+                signed_binary(&index, rule, &path, false, |_, _, _| Err(io::Error::other(
+                    "untrusted"
+                )))
+                .is_err()
+            );
+            assert!(
+                signed_binary(
+                    &index,
+                    rule,
+                    &root.join("other.exe"),
+                    false,
+                    |_, _, _| unreachable!()
+                )
+                .unwrap()
+                .0
+                .is_none()
+            );
+            fs::create_dir(root.join(label)).unwrap();
+            fs::rename(&path, root.join(label).join(format!("{label}.exe"))).unwrap();
+        }
+        fs::create_dir(root.join("OB")).unwrap();
+        fs::write(root.join("OB/OneBrowser.exe"), fake_pe()).unwrap();
+        let (hits, notes, stats) = program_files(&index, std::slice::from_ref(&root), 2);
+        assert!(hits.is_empty());
+        assert_eq!(stats.files, 2);
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|note| note.contains("Authenticode")));
+        let (hits, notes, stats) = folders_with_stats(&index, std::slice::from_ref(&root), 1);
+        assert_eq!(stats.files, 3);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "OneBrowser");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn signer_detection_cannot_hide_a_separate_approved_hash() {
+        let root = fixture("signed-hash");
+        let path = root.join("PDFPrime.exe");
+        fs::write(&path, fake_pe()).unwrap();
+        let hash = file_digest(File::open(&path).unwrap()).unwrap();
+        let mut active = rules();
+        active
+            .iter_mut()
+            .find(|r| r.label == "OneBrowser")
+            .unwrap()
+            .hashes
+            .push(hash.clone());
+        let index = Index::fixture(&active);
+        let hit = installer(&index, &path).unwrap().0.unwrap();
+        assert_eq!(hit.label, "OneBrowser");
+        assert_eq!(hit.candidate(), Some((path.as_path(), hash.as_str())));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

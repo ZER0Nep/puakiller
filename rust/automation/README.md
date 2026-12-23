@@ -10,6 +10,8 @@ A [signed push](relay.mjs) to `main` wakes the [listener](listener.py) over an o
 
 **Online approvals** require a contributor PR. As `ZER0Nep`, review the hash and scope, approve the final commit, then merge or squash into `main`. Only the exact reviewed file qualifies. Direct edits and unproven changes are detection only. [GitHub blocks self-approval](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request).
 
+The builder signs two feeds at the same sequence and publishes them in one commit. Clients from v2.1.4 use `library/signed-v2.json`. Older versions keep `library/signed.json`, which omits Authenticode rules entirely. Both carry the same approved hashes.
+
 <details>
 <summary>Operator checks</summary>
 

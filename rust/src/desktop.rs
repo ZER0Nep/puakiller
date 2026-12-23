@@ -356,6 +356,19 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         None => Index::new(&catalog.entries),
     };
     let mut report = Report::default();
+    let mut machine_roots = Vec::new();
+    for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {
+        if let Some(path) = known(id)
+            && session::fixed_disk(&path)
+            && !machine_roots.contains(&path)
+        {
+            machine_roots.push(path);
+        }
+    }
+    append_scan(
+        &mut report,
+        scan::program_files(&index, &machine_roots, workers),
+    );
     registrations(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
         "HKLM",
@@ -363,7 +376,7 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
         &mut report,
     );
     if let Some(profiles) = profiles {
-        report.scope = "machine registrations".into();
+        report.scope = "machine registrations and signed applications".into();
         log.process(&[report], workers)?;
         return all_profiles(log, &index, profiles);
     }

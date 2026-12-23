@@ -17,4 +17,6 @@ Installed a PC cleaner that needs a PC cleaner? Give us its name.
 
 Names only flag apps. For online removal, include the exact EXE SHA-256 and a [complete rule](schema.json). `ZER0Nep` must **Approve** the final commit of your PR before merging. Changed something? Get it reviewed again.
 
+For **detection only** by signature, copy [PDFPrime](entries/pdf-prime.json) with a new ID and label. Set `authenticode.filename` to the exact EXE name and `authenticode.publisher` to the signing certificate's common name (CN). Set your own product folders or omit them. Leave out `names`, `markers`, `hashes` and `hashFilename`. Windows checks trust using its local cache. Update older EXEs once to support these rules.
+
 [JSON schema](schema.json) · [Full example](entries/wave-browser.json)

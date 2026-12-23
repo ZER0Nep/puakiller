@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod authenticode;
 #[cfg(any(windows, test))]
 mod catalog;
 #[cfg(all(windows, feature = "online"))]
