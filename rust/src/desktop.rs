@@ -85,7 +85,7 @@ fn registrations(
                 if office && hive != "HKLM" {
                     report
                         .notes
-                        .push("WPS | registration retained | vendor uninstall needs a trusted run as the non-elevated owner".into());
+                        .push("WPS | registration retained | full uninstall unconfirmed; see WPS OWNER and UNINSTALL diagnostics".into());
                 }
                 report.hits.push(hit);
             }
@@ -350,6 +350,16 @@ fn all_profiles(
         for (_, home) in batch {
             log.note(&format!("PROFILE | {}", home.display()))?;
         }
+        if wps {
+            for (sid, home) in batch {
+                if let Err(e) = crate::wps::uninstall_profile(&mut log, sid, home, index) {
+                    log.note(&format!(
+                        "WPS OWNER FAILED | {} | {e} | continuing verified editor cleanup",
+                        home.display()
+                    ))?;
+                }
+            }
+        }
         let per_profile = workers / batch.len();
         let reports = crate::work::map(batch, workers, |(sid, home)| {
             profile(index, sid, home, per_profile, wps)
@@ -467,6 +477,10 @@ pub fn run(edition: crate::Edition) -> io::Result<u8> {
     let policy = wps_policy(system, trusted, index.wps_inventory(), || {
         session::require_standard_user().is_ok()
     });
+    log.note(&format!(
+        "WPS POLICY | action={policy:?} | SYSTEM={system} | trusted_catalog={trusted} | listed={}",
+        index.wps_inventory()
+    ))?;
     let mut report = Report::default();
     let mut machine_roots = Vec::new();
     for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {

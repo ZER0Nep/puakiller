@@ -374,6 +374,11 @@ pub(crate) fn verify_profile(
         }
         Err(e) => log.note(&format!("VERIFY | {scope} | registry unavailable | {e}"))?,
     }
+    if office {
+        for note in wps_profile::remaining_versions(home) {
+            log.note(&note)?;
+        }
+    }
     Ok(())
 }
 

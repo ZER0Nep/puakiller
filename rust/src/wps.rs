@@ -1,7 +1,8 @@
 //! Built-in workstation policy. No package commands or arguments come from
-//! the catalog. Only verified registrations in the calling account’s scope can uninstall.
+//! the catalog. Verified profile registrations can uninstall as their exact,
+//! non-elevated signed-in owner; machine registrations run only under SYSTEM.
 //! Classic per-profile editors are handled independently in wps_profile.
-use crate::{authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi};
+use crate::{authenticode, cleanup::Run, hardening, scan, session, wps_access, wps_msi, wps_owner};
 use std::{
     fs::{self, File},
     io,
@@ -76,6 +77,38 @@ fn quiet_target(roots: &[PathBuf], release: &str, quiet: &str) -> Option<(PathBu
     None
 }
 
+fn quiet_from_registration(
+    roots: &[PathBuf],
+    release: &str,
+    quiet: Option<&str>,
+    uninstall: Option<&str>,
+) -> io::Result<(String, &'static str)> {
+    for (value, source) in [
+        (quiet, "QuietUninstallString"),
+        (uninstall, "UninstallString"),
+    ] {
+        if let Some(value) = value {
+            if quiet_target(roots, release, value).is_some() {
+                return Ok((value.to_owned(), source));
+            }
+            // WPS commonly registers only its quoted executable. Construct
+            // the known /S switch after matching the entire path; never pass
+            // through arbitrary arguments or ask a shell to interpret it.
+            let path = value
+                .strip_prefix('"')
+                .and_then(|p| p.strip_suffix('"'))
+                .unwrap_or(value);
+            let candidate = format!("\"{path}\" /S");
+            if quiet_target(roots, release, &candidate).is_some() {
+                return Ok((candidate, source));
+            }
+        }
+    }
+    Err(io::Error::other(
+        "No supported WPS uninstall command | expected exact utility\\uninst.exe path, optionally followed by /S",
+    ))
+}
+
 pub(crate) const EDITORS: [&str; 4] = ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe"];
 
 pub(crate) fn editors_closed() -> io::Result<()> {
@@ -102,7 +135,10 @@ pub(crate) fn editors_closed() -> io::Result<()> {
                 .unwrap_or(item.szExeFile.len());
             let name = String::from_utf16_lossy(&item.szExeFile[..len]);
             if EDITORS.iter().any(|n| name.eq_ignore_ascii_case(n)) {
-                break Err(io::Error::other("WPS editor open, preserving unsaved work"));
+                break Err(io::Error::other(format!(
+                    "WPS editor open, preserving unsaved work | process={name:?} | pid={}",
+                    item.th32ProcessID
+                )));
             }
             next = Process32NextW(snapshot, &mut item);
         };
@@ -111,10 +147,10 @@ pub(crate) fn editors_closed() -> io::Result<()> {
     }
 }
 
-pub(crate) fn verify_signer(file: &File, path: &std::path::Path) -> io::Result<()> {
+pub(crate) fn trusted_signer(file: &File, path: &std::path::Path) -> io::Result<&'static str> {
     for signer in SIGNERS {
         if authenticode::matches_publisher(file, path, signer)? {
-            return Ok(());
+            return Ok(signer);
         }
     }
     Err(io::Error::other("Unexpected WPS Office signer"))
@@ -126,12 +162,34 @@ enum Scope {
     Owner,
 }
 
-fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str, scope: Scope) -> io::Result<String> {
+enum VendorProcess {
+    Current(std::process::Child),
+    Owner(wps_owner::Process),
+}
+impl VendorProcess {
+    fn try_wait(&mut self) -> io::Result<Option<u32>> {
+        match self {
+            Self::Current(child) => child
+                .try_wait()
+                .map(|s| s.map(|s| s.code().unwrap_or(-1) as u32)),
+            Self::Owner(child) => child.try_wait(),
+        }
+    }
+}
+
+fn run_quiet(
+    log: &mut Run,
+    roots: &[PathBuf],
+    release: &str,
+    quiet: &str,
+    scope: Scope,
+    owner: Option<&wps_owner::Owner>,
+) -> io::Result<String> {
     let (suite, exe) = quiet_target(roots, release, quiet)
         .ok_or_else(|| io::Error::other("No matching supported WPS quiet uninstall entry"))?;
-    if scope == Scope::Owner {
+    if scope == Scope::Owner && owner.is_none() {
         session::require_standard_user()?;
-    } else {
+    } else if scope == Scope::Machine {
         let mut id = u32::MAX;
         unsafe { ProcessIdToSessionId(std::process::id(), &mut id) }.map_err(io::Error::other)?;
         if id != 0 || !session::system()? {
@@ -159,69 +217,135 @@ fn run_quiet(roots: &[PathBuf], release: &str, quiet: &str, scope: Scope) -> io:
     if scope == Scope::Machine {
         wps_access::require_admin_control(&file)?;
     }
-    verify_signer(&file, &exe)?;
-    let mut child = Command::new(&exe)
-        .arg("/S")
-        .current_dir(utility)
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let signer = trusted_signer(&file, &exe)?;
+    log.note(&format!(
+        "WPS UNINSTALL VERIFIED | exe={} | signer={signer:?} | bytes={}",
+        exe.display(),
+        file.metadata()?.len()
+    ))?;
+    log.pending(&format!(
+        "WPS UNINSTALL START | exe={} | version={release} | identity={} | args=/S",
+        exe.display(),
+        owner.map_or_else(
+            || if scope == Scope::Machine {
+                "SYSTEM machine".into()
+            } else {
+                "current non-elevated owner".into()
+            },
+            |o| format!("non-elevated profile owner session={}", o.session)
+        )
+    ))?;
+    let started = Instant::now();
+    let mut child = if let Some(owner) = owner {
+        VendorProcess::Owner(owner.spawn(&exe)?)
+    } else {
+        VendorProcess::Current(
+            Command::new(&exe)
+                .arg("/S")
+                .current_dir(utility)
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        )
+    };
     // Windows has already opened the verified image. Let the vendor remove it.
     drop(file);
     drop(pins);
-    let start = Instant::now();
+    let mut next_progress = Duration::from_secs(10);
     loop {
         if let Some(status) = child.try_wait()? {
-            if !status.success() {
+            log.note(&format!(
+                "WPS UNINSTALL EXIT | exe={} | exit_code={status} | elapsed_ms={}",
+                exe.display(),
+                started.elapsed().as_millis()
+            ))?;
+            if status != 0 {
                 return Err(io::Error::other(format!(
                     "WPS uninstaller returned {status}"
                 )));
             }
             break;
         }
-        if start.elapsed() > Duration::from_secs(180) {
+        if started.elapsed() > Duration::from_secs(180) {
             return Err(io::Error::other(
-                "WPS uninstall still running, removal unconfirmed",
+                "WPS uninstall still running after 180s, removal unconfirmed; editor cleanup will recheck locks",
             ));
+        }
+        if started.elapsed() >= next_progress {
+            log.note(&format!(
+                "WPS UNINSTALL WAIT | exe={} | phase=process | elapsed_ms={}",
+                exe.display(),
+                started.elapsed().as_millis()
+            ))?;
+            next_progress += Duration::from_secs(10);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    if scope == Scope::Owner {
-        confirm_version_gone(&suite.join(release))?;
-        return Ok(format!(
-            "Verified current-user WPS uninstall | version={release}"
-        ));
-    }
-    let editor = suite.join(release).join(r"office6\wps.exe");
-    if !matches!(fs::symlink_metadata(&editor), Err(e) if e.kind()==io::ErrorKind::NotFound) {
-        return Err(io::Error::other("WPS editor removal unconfirmed"));
+    // Some vendor launchers return before their worker finishes. Give the
+    // worker the rest of the same bounded deadline before declaring failure.
+    loop {
+        let result = if scope == Scope::Owner {
+            confirm_version_gone(&suite.join(release))
+        } else {
+            confirm_version_gone(&suite.join(release).join(r"office6\wps.exe"))
+        };
+        match result {
+            Ok(()) => break,
+            Err(e) if started.elapsed() >= Duration::from_secs(180) => return Err(e),
+            Err(_) => (),
+        }
+        if started.elapsed() >= next_progress {
+            log.note(&format!(
+                "WPS UNINSTALL WAIT | exe={} | phase=files | elapsed_ms={}",
+                exe.display(),
+                started.elapsed().as_millis()
+            ))?;
+            next_progress += Duration::from_secs(10);
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
     Ok(format!(
-        "Verified WPS machine EXE removal | version={release}"
+        "Verified WPS {} uninstall | version={release} | elapsed_ms={}",
+        if scope == Scope::Owner {
+            "profile-owner"
+        } else {
+            "machine EXE"
+        },
+        started.elapsed().as_millis()
     ))
 }
 
 fn confirm_version_gone(dir: &std::path::Path) -> io::Result<()> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(io::Error::other(
-            "WPS version folder remains or cannot be checked, uninstall unconfirmed",
-        )),
+        _ => Err(io::Error::other(format!(
+            "WPS path remains or cannot be checked, uninstall unconfirmed | path={}",
+            dir.display()
+        ))),
     }
 }
 
 fn attempt(
+    log: &mut Run,
     reg: &RegKey,
     subkey: &str,
     roots: &[PathBuf],
     scope: Scope,
     index: &crate::scan::Index<'_>,
+    owner: Option<&wps_owner::Owner>,
 ) -> io::Result<String> {
     let key = reg.open_subkey_with_flags(subkey, KEY_READ)?;
     let name: String = key.get_value("DisplayName")?;
     let publisher: String = key.get_value("Publisher")?;
+    log.note(&format!("WPS REGISTRATION | key={subkey:?} | DisplayName={name:?} | Publisher={publisher:?} | DisplayVersion={:?} | InstallLocation={:?} | QuietUninstallString={:?} | WindowsInstaller={:?}",
+        key.get_value::<String, _>("DisplayVersion").ok(), key.get_value::<String, _>("InstallLocation").ok(),
+        key.get_value::<String, _>("QuietUninstallString").ok(), key.get_value::<u32, _>("WindowsInstaller").ok()))?;
+    log.note(&format!(
+        "WPS REGISTRATION | UninstallString={:?}",
+        key.get_value::<String, _>("UninstallString").ok()
+    ))?;
     if !is_wps(&name, &publisher)
         || index
             .installed(&name, &publisher, scope == Scope::Machine)
@@ -245,15 +369,27 @@ fn attempt(
             return Err(io::Error::other("Unexpected WPS EXE registration ID"));
         }
         let release: String = key.get_value("DisplayVersion")?;
-        let quiet: String = key
-            .get_value("QuietUninstallString")
-            .map_err(|_| io::Error::other("WPS has no registered silent uninstaller"))?;
-        run_quiet(roots, &release, &quiet, scope)?
+        let quiet = key.get_value::<String, _>("QuietUninstallString").ok();
+        let uninstall = key.get_value::<String, _>("UninstallString").ok();
+        let (quiet, source) =
+            quiet_from_registration(roots, &release, quiet.as_deref(), uninstall.as_deref())?;
+        log.note(&format!(
+            "WPS UNINSTALL COMMAND | source={source} | command={quiet:?}"
+        ))?;
+        run_quiet(log, roots, &release, &quiet, scope, owner)?
     };
     drop(key);
-    match reg.open_subkey_with_flags(subkey, KEY_READ) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(detail),
-        _ => Err(io::Error::other("Cannot confirm WPS registration removal")),
+    let started = Instant::now();
+    loop {
+        match reg.open_subkey_with_flags(subkey, KEY_READ) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(detail),
+            _ if started.elapsed() >= Duration::from_secs(5) => {
+                return Err(io::Error::other(format!(
+                    "Cannot confirm WPS registration removal | key={subkey:?}"
+                )));
+            }
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
     }
 }
 
@@ -290,9 +426,22 @@ fn registered(
         Scope::Machine => (HKEY_LOCAL_MACHINE, "HKLM"),
         Scope::Owner => (HKEY_CURRENT_USER, "HKCU"),
     };
+    registered_at(log, roots, scope, index, &RegKey::predef(hive), label, None)
+}
+
+fn registered_at(
+    log: &mut Run,
+    roots: &[PathBuf],
+    scope: Scope,
+    index: &crate::scan::Index<'_>,
+    parent: &RegKey,
+    label: &str,
+    owner: Option<&wps_owner::Owner>,
+) -> io::Result<()> {
     let mut found = false;
+    let mut attempted = std::collections::HashSet::new();
     for (view, bits) in [(KEY_WOW64_32KEY, 32), (KEY_WOW64_64KEY, 64)] {
-        let reg = match RegKey::predef(hive).open_subkey_with_flags(KEY, KEY_READ | view) {
+        let reg = match parent.open_subkey_with_flags(KEY, KEY_READ | view) {
             Ok(r) => r,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => {
@@ -326,13 +475,29 @@ fn registered(
             {
                 continue;
             }
-            drop(key);
             found = true;
+            let identity = (
+                sub.to_ascii_lowercase(),
+                key.get_value::<String, _>("DisplayVersion")
+                    .unwrap_or_default(),
+                key.get_value::<String, _>("QuietUninstallString")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+                key.get_value::<String, _>("UninstallString")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+            );
+            drop(key);
+            if !attempted.insert(identity) {
+                log.note(&format!("WPS UNINSTALL DEBUG | duplicate registration view | {label} {bits}-bit | key={sub:?}"))?;
+                continue;
+            }
             log.pending(&format!("UNINSTALL CHECK | {name} | {label} {bits}-bit"))?;
-            log.uninstall_result(attempt(&reg, &sub, roots, scope, index))?;
+            let result = attempt(log, &reg, &sub, roots, scope, index, owner);
+            log.uninstall_result(result)?;
         }
     }
-    if !found && scope == Scope::Owner {
+    if !found && scope == Scope::Owner && owner.is_none() {
         let suite = roots[0].join(r"Kingsoft\WPS Office");
         if !matches!(fs::symlink_metadata(&suite),Err(e) if e.kind()==io::ErrorKind::NotFound) {
             log.note("WPS | no current-user registration | checking for remaining installations")?;
@@ -349,6 +514,72 @@ fn registered(
         }
     }
     Ok(())
+}
+
+pub(crate) fn uninstall_profile(
+    log: &mut Run,
+    sid: &str,
+    home: &std::path::Path,
+    index: &crate::scan::Index<'_>,
+) -> io::Result<()> {
+    if !session::system()? || !session::fixed_disk(home) {
+        return Err(io::Error::other(
+            "Profile uninstall requires SYSTEM and a local profile",
+        ));
+    }
+    let root = match RegKey::predef(HKEY_USERS).open_subkey_with_flags(sid, KEY_READ) {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            log.note(&format!(
+                "WPS OWNER | {} | hive not loaded; using verified editor cleanup",
+                home.display()
+            ))?;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    // Avoid acquiring another account's token unless this hive has a WPS entry.
+    let listed = [KEY_WOW64_32KEY, KEY_WOW64_64KEY].iter().any(|view| {
+        let Ok(reg) = root.open_subkey_with_flags(KEY, KEY_READ | *view) else {
+            return false;
+        };
+        reg.enum_keys().flatten().any(|sub| {
+            let Ok(key) = reg.open_subkey_with_flags(sub, KEY_READ) else {
+                return false;
+            };
+            let name = key
+                .get_value::<String, _>("DisplayName")
+                .unwrap_or_default();
+            let publisher = key.get_value::<String, _>("Publisher").unwrap_or_default();
+            is_wps(&name, &publisher) && index.installed(&name, &publisher, false).is_some()
+        })
+    });
+    if !listed {
+        return Ok(());
+    }
+    let owner = match wps_owner::Owner::find(sid, |message| {
+        log.note(&format!("WPS OWNER DEBUG | {} | {message}", home.display()))
+    })? {
+        Some(owner) => owner,
+        None => {
+            log.note(&format!("WPS OWNER | {} | no matching signed-in standard-user token; using verified editor cleanup", home.display()))?;
+            return Ok(());
+        }
+    };
+    log.note(&format!(
+        "WPS OWNER | {} | sid={sid} | session={} | elevated=false",
+        home.display(),
+        owner.session
+    ))?;
+    registered_at(
+        log,
+        &[home.join(r"AppData\Local")],
+        Scope::Owner,
+        index,
+        &root,
+        &format!(r"HKU\{sid}"),
+        Some(&owner),
+    )
 }
 
 #[cfg(test)]
@@ -375,6 +606,31 @@ mod tests {
         assert!(confirm_version_gone(&folder).is_err());
         fs::remove_dir(&folder).unwrap();
         assert!(confirm_version_gone(&folder).is_ok());
+    }
+
+    #[test]
+    fn missing_quiet_command_uses_only_the_exact_registered_vendor_path() {
+        let roots = [PathBuf::from(r"C:\Users\Owner\AppData\Local")];
+        let release = "12.1.0.30319";
+        let path =
+            r"C:\Users\Owner\AppData\Local\Kingsoft\WPS Office\12.1.0.30319\utility\uninst.exe";
+        let quoted = format!("\"{path}\"");
+        let expected = format!("{quoted} /S");
+        for value in [path, &quoted, &expected] {
+            let (command, source) =
+                quiet_from_registration(&roots, release, None, Some(value)).unwrap();
+            assert_eq!(command, expected);
+            assert_eq!(source, "UninstallString");
+        }
+        for bad in [
+            format!("{quoted} /unknown"),
+            path.replace("Owner", "Other"),
+            path.replace("uninst.exe", "other.exe"),
+            format!("{quoted} & calc.exe"),
+        ] {
+            assert!(quiet_from_registration(&roots, release, None, Some(&bad)).is_err());
+        }
+        assert!(quiet_from_registration(&roots, release, None, None).is_err());
     }
 
     #[test]

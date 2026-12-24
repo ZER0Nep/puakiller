@@ -158,23 +158,59 @@ fn identity(data: &[u8]) -> io::Result<(String, String)> {
         }
         text(bytes.strip_suffix(&[0, 0]).ok_or_else(invalid)?)
     };
-    Ok((field("ProductName")?, field("OriginalFilename")?))
+    let product = field("ProductName");
+    let original = field("OriginalFilename");
+    match (product, original) {
+        (Ok(product), Ok(original)) => Ok((product, original)),
+        (product, original) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Incomplete WPS identity | ProductName={product:?} | OriginalFilename={original:?}"
+            ),
+        )),
+    }
 }
 
-fn check(data: &[u8], editor: &str) -> io::Result<()> {
+fn clean(value: &str) -> &str {
+    value.trim_end_matches('\0').trim_ascii()
+}
+
+fn check(data: &[u8], editor: &str) -> io::Result<String> {
     let (product, original) = identity(data)?;
-    if product != "WPS Office" || !original.eq_ignore_ascii_case(editor) {
+    let detail = format!(
+        "ProductName={product:?} | OriginalFilename={original:?} | expected_editor={editor:?}"
+    );
+    // Modern WPS installs reuse the signed wps_host launcher for all four
+    // editor filenames. Only those literal paths can reach this policy.
+    // Ignore terminator padding, never an embedded NUL followed by text.
+    let product_ok = ["WPS Office", "Kingsoft Office"]
+        .iter()
+        .any(|p| clean(&product).eq_ignore_ascii_case(p));
+    let original_ok = clean(&original).eq_ignore_ascii_case(editor)
+        || clean(&original).eq_ignore_ascii_case("wps_host.exe");
+    if !crate::wps::EDITORS.contains(&editor) || !product_ok || !original_ok {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Unexpected WPS product or original filename",
+            format!(
+                "Unexpected WPS product or original filename | {detail} | product_match={product_ok} | original_match={original_ok}"
+            ),
         ));
     }
-    Ok(())
+    Ok(detail)
 }
 
-pub(crate) fn verify(file: &File, editor: &str) -> io::Result<()> {
-    let (base, data) = resources(file)?;
-    check(version(&data, base)?, editor)
+pub(crate) fn verify(file: &File, editor: &str) -> io::Result<String> {
+    let unavailable = |stage, e: io::Error| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "stage={stage} | ProductName=<unavailable> | OriginalFilename=<unavailable> | {e}"
+            ),
+        )
+    };
+    let (base, data) = resources(file).map_err(|e| unavailable("pe_resources", e))?;
+    let data = version(&data, base).map_err(|e| unavailable("version_resource", e))?;
+    check(data, editor)
 }
 
 #[cfg(test)]
@@ -203,6 +239,79 @@ mod tests {
         let len = b.len() as u16;
         b[..2].copy_from_slice(&len.to_le_bytes());
         b
+    }
+
+    fn fixture(name: &str, product: &str) -> Vec<u8> {
+        block(
+            "VS_VERSION_INFO",
+            "",
+            &[block(
+                "StringFileInfo",
+                "",
+                &[block(
+                    "040904B0",
+                    "",
+                    &[
+                        block("OriginalFilename", name, &[]),
+                        block("ProductName", product, &[]),
+                    ],
+                )],
+            )],
+        )
+    }
+
+    #[test]
+    fn supports_signed_host_identity_and_terminator_padding_only_for_known_editors() {
+        for editor in crate::wps::EDITORS {
+            check(&fixture(editor, "WPS Office"), editor).unwrap();
+            check(&fixture("wps_host.exe", "WPS Office"), editor).unwrap();
+            check(&fixture("WPS_HOST.EXE\0\0", " WPS Office \0\0"), editor).unwrap();
+            check(&fixture(editor, "Kingsoft Office"), editor).unwrap();
+        }
+        for (original, product, editor) in [
+            ("et.exe", "WPS Office", "wps.exe"),
+            ("wps_host.exe", "WPS Office Helper", "wps.exe"),
+            ("wps_host.exe", "WPS Office", "other.exe"),
+            ("wps_host.exe\0other", "WPS Office", "wps.exe"),
+            ("wps_host.exe", "WPS Office\0other", "wps.exe"),
+        ] {
+            assert!(check(&fixture(original, product), editor).is_err());
+        }
+    }
+
+    #[test]
+    fn mismatch_reports_both_raw_values_and_the_failing_comparison() {
+        let error = check(&fixture("other.exe\0suffix\n", "Other product"), "wps.exe")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ProductName=\"Other product\""), "{error}");
+        assert!(
+            error.contains("OriginalFilename=\"other.exe\\0suffix\\n\""),
+            "{error}"
+        );
+        assert!(error.contains("expected_editor=\"wps.exe\""));
+        assert!(error.contains("product_match=false | original_match=false"));
+        assert!(!error.contains(['\n', '\0']));
+    }
+
+    #[test]
+    fn missing_original_still_logs_the_available_product() {
+        let data = block(
+            "VS_VERSION_INFO",
+            "",
+            &[block(
+                "StringFileInfo",
+                "",
+                &[block(
+                    "040904B0",
+                    "",
+                    &[block("ProductName", "WPS Office", &[])],
+                )],
+            )],
+        );
+        let error = check(&data, "wps.exe").unwrap_err().to_string();
+        assert!(error.contains("ProductName=Ok(\"WPS Office\")"), "{error}");
+        assert!(error.contains("OriginalFilename=Err("), "{error}");
     }
 
     #[test]

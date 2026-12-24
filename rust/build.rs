@@ -164,7 +164,10 @@ fn main() {
         include_str!("build/app.rc")
             .replace("2.1.0", &version)
             .replace("2,1,0", &version.replace('.', ","))
-            .replace("build/app.manifest", manifest.to_str().unwrap()),
+            .replace(
+                "build/app.manifest",
+                &manifest.to_str().unwrap().replace('\\', "/"),
+            ),
     )
     .unwrap();
     for bin in ["puakiller-l", "puakiller-o"] {
